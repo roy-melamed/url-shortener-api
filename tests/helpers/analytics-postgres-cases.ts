@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import { describe, expect, it } from 'vitest';
 import { ClickAggregator } from '../../src/analytics/aggregate.ts';
+import { BoundedClickAggregator } from '../../src/analytics/bounded-aggregate.ts';
 import { AnalyticsMaintenance } from '../../src/analytics/maintenance.ts';
 import { ulid } from '../../src/platform/ulid.ts';
 import type { ClickMessage } from '../../src/redirect/service.ts';
@@ -39,6 +40,180 @@ export function registerAnalyticsPostgresCases(getPool: () => Pool): void {
       referrerHost: 'example.invalid',
       countryCode: 'ZZ',
     });
+    it('confirms the bounded real transaction and deduplicates a replay', async () => {
+      const f = await fixture();
+      const event = message(f.link);
+      const bounded = new BoundedClickAggregator(f.pool);
+      expect(await bounded.aggregate([event])).toEqual({ accepted: 1, duplicates: 0, orphaned: 0 });
+      expect(await bounded.aggregate([event])).toEqual({ accepted: 0, duplicates: 1, orphaned: 0 });
+      expect(
+        (await f.pool.query('SELECT click_count::text AS n FROM links WHERE id=$1', [f.link])).rows,
+      ).toEqual([{ n: '1' }]);
+      expect(
+        (
+          await f.pool.query('SELECT count(*)::int AS n FROM click_event_dedup WHERE event_id=$1', [
+            event.eventId,
+          ])
+        ).rows,
+      ).toEqual([{ n: 1 }]);
+    });
+    it('treats a withheld real COMMIT reply as ambiguous and replay cannot double count', async () => {
+      const f = await fixture();
+      const event = message(f.link);
+      let committed!: () => void;
+      let deliver!: () => void;
+      const commitReached = new Promise<void>((resolve) => {
+        committed = resolve;
+      });
+      const replyGate = new Promise<void>((resolve) => {
+        deliver = resolve;
+      });
+      const releases: Array<Error | undefined> = [];
+      const tracked = {
+        connect: async () => {
+          const client = await f.pool.connect();
+          return {
+            query: async (sql: string, values?: unknown[]) => {
+              const result = await client.query(sql, values);
+              if (sql === 'COMMIT') {
+                committed();
+                await replyGate;
+              }
+              return result;
+            },
+            release: (error?: Error) => {
+              releases.push(error);
+              client.release(error);
+            },
+          };
+        },
+      } as unknown as Pick<Pool, 'connect'>;
+      let acknowledged = false;
+      const worker = new BoundedClickAggregator(tracked, {
+        totalMs: 1000,
+        checkoutMs: 500,
+        statementMs: 500,
+        lockMs: 250,
+        idleTransactionMs: 1000,
+      });
+      const attempt = worker.aggregate([event]).then(() => {
+        acknowledged = true;
+      });
+      try {
+        await commitReached;
+        await expect(attempt).rejects.toMatchObject({ name: 'BatchDeadlineError' });
+        expect(acknowledged).toBe(false);
+        expect(releases).toHaveLength(1);
+        expect(releases[0]).toMatchObject({ name: 'BatchDeadlineError' });
+      } finally {
+        deliver();
+      }
+      expect(
+        (await f.pool.query('SELECT click_count::text AS n FROM links WHERE id=$1', [f.link])).rows,
+      ).toEqual([{ n: '1' }]);
+      expect(await new BoundedClickAggregator(f.pool).aggregate([event])).toEqual({
+        accepted: 0,
+        duplicates: 1,
+        orphaned: 0,
+      });
+      expect(
+        (await f.pool.query('SELECT click_count::text AS n FROM links WHERE id=$1', [f.link])).rows,
+      ).toEqual([{ n: '1' }]);
+    }, 10_000);
+    it('rolls back a real lock-timeout error without acknowledging and permits retry', async () => {
+      const f = await fixture();
+      const event = message(f.link);
+      const blocker = await f.pool.connect();
+      let acknowledged = false;
+      try {
+        await blocker.query('BEGIN');
+        await blocker.query('SELECT id FROM links WHERE id=$1 FOR UPDATE', [f.link]);
+        const worker = new BoundedClickAggregator(f.pool, {
+          totalMs: 3000,
+          checkoutMs: 1000,
+          statementMs: 2000,
+          lockMs: 100,
+          idleTransactionMs: 2000,
+        });
+        await expect(
+          worker.aggregate([event]).then(() => {
+            acknowledged = true;
+          }),
+        ).rejects.toMatchObject({ code: '55P03' });
+        expect(acknowledged).toBe(false);
+        expect(
+          (
+            await f.pool.query(
+              'SELECT count(*)::int AS n FROM click_event_dedup WHERE event_id=$1',
+              [event.eventId],
+            )
+          ).rows,
+        ).toEqual([{ n: 0 }]);
+      } finally {
+        await blocker.query('ROLLBACK');
+        blocker.release();
+      }
+      expect(await new BoundedClickAggregator(f.pool).aggregate([event])).toEqual({
+        accepted: 1,
+        duplicates: 0,
+        orphaned: 0,
+      });
+    }, 10_000);
+    it('discards a real blocked transaction at the total deadline and safely retries the original event', async () => {
+      const f = await fixture();
+      const event = message(f.link);
+      const blocker = await f.pool.connect();
+      const releases: Array<Error | undefined> = [];
+      const tracked = {
+        connect: async () => {
+          const client = await f.pool.connect();
+          return {
+            query: client.query.bind(client),
+            release: (error?: Error) => {
+              releases.push(error);
+              client.release(error);
+            },
+          };
+        },
+      } as unknown as Pick<Pool, 'connect'>;
+      let acknowledged = false;
+      try {
+        await blocker.query('BEGIN');
+        await blocker.query('SELECT id FROM links WHERE id=$1 FOR UPDATE', [f.link]);
+        const worker = new BoundedClickAggregator(tracked, {
+          totalMs: 500,
+          checkoutMs: 400,
+          statementMs: 3000,
+          lockMs: 3000,
+          idleTransactionMs: 3000,
+        });
+        await expect(
+          worker.aggregate([event]).then(() => {
+            acknowledged = true;
+          }),
+        ).rejects.toMatchObject({ name: 'BatchDeadlineError' });
+        expect(acknowledged).toBe(false);
+        expect(releases).toHaveLength(1);
+        expect(releases[0]).toMatchObject({ name: 'BatchDeadlineError' });
+      } finally {
+        await blocker.query('ROLLBACK');
+        blocker.release();
+      }
+      expect(
+        (await f.pool.query('SELECT click_count::text AS n FROM links WHERE id=$1', [f.link])).rows,
+      ).toEqual([{ n: '0' }]);
+      // The closed worker cannot issue COMMIT; its server-side statement
+      // timeout also bounds the abandoned lock wait. A fresh transaction
+      // either waits for its rollback or claims the unchanged token.
+      expect(await new BoundedClickAggregator(f.pool).aggregate([event])).toEqual({
+        accepted: 1,
+        duplicates: 0,
+        orphaned: 0,
+      });
+      expect(
+        (await f.pool.query('SELECT click_count::text AS n FROM links WHERE id=$1', [f.link])).rows,
+      ).toEqual([{ n: '1' }]);
+    }, 10_000);
     it('accepts actual in-process producer messages including a retained www label', async () => {
       const f = await fixture();
       const emitted: ClickMessage[] = [];
