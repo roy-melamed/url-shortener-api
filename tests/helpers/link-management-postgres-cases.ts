@@ -72,6 +72,15 @@ export function registerLinkManagementPostgresCases(getPool: () => Pool): void {
       const page = await f.app.inject({ url: '/v1/links?pageSize=1', headers: f.headers });
       expect(page.statusCode).toBe(200);
       expect(page.json().links).toHaveLength(1);
+      const invalidCursor = Buffer.from(
+        JSON.stringify({ time: '0000-01-01T00:00:00.123456Z', id: a.id }),
+      ).toString('base64url');
+      const invalidPage = await f.app.inject({
+        url: `/v1/links?cursor=${invalidCursor}`,
+        headers: f.headers,
+      });
+      expect(invalidPage.statusCode).toBe(400);
+      expect(invalidPage.json().error.code).toBe('VALIDATION_ERROR');
       const cursor = page.json().nextCursor as string;
       const page2 = await f.app.inject({
         url: `/v1/links?pageSize=1&cursor=${cursor}`,

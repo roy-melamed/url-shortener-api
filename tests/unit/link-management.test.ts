@@ -38,4 +38,40 @@ describe('link management failure and cursor boundaries', () => {
       await expect(service.list(owner, input)).rejects.toMatchObject({ statusCode: 400 });
     expect(query).not.toHaveBeenCalled();
   });
+  it('rejects year zero before storage and accepts valid boundary years with exact microseconds', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [] });
+    const service = new LinkManagement(
+      { query } as unknown as Pick<Pool, 'query'>,
+      'https://short.example',
+    );
+    const cursor = (time: string) =>
+      Buffer.from(JSON.stringify({ time, id })).toString('base64url');
+    await expect(
+      service.list(owner, { cursor: cursor('0000-01-01T00:00:00.123456Z') }),
+    ).rejects.toMatchObject({ statusCode: 400, code: 'VALIDATION_ERROR' });
+    expect(query).not.toHaveBeenCalled();
+    for (const time of ['0001-01-01T00:00:00.000001Z', '9999-12-31T23:59:59.999999Z']) {
+      await expect(service.list(owner, { cursor: cursor(time) })).resolves.toEqual({
+        links: [],
+        nextCursor: null,
+      });
+      expect(query.mock.lastCall?.[1]).toEqual([owner, time, id, 51]);
+    }
+  });
+  it('preserves sanitized 503 for an actual list store failure with a valid cursor', async () => {
+    const query = vi.fn().mockRejectedValue(new Error('private storage detail'));
+    const service = new LinkManagement(
+      { query } as unknown as Pick<Pool, 'query'>,
+      'https://short.example',
+    );
+    const cursor = Buffer.from(
+      JSON.stringify({ time: '0001-01-01T00:00:00.123456Z', id }),
+    ).toString('base64url');
+    await expect(service.list(owner, { cursor })).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'INTERNAL',
+      message: 'Link store unavailable.',
+    });
+    expect(query).toHaveBeenCalledOnce();
+  });
 });

@@ -74,6 +74,7 @@ export class LinkManagement {
           Object.keys(obj).length !== 2 ||
           typeof obj.time !== 'string' ||
           !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(obj.time) ||
+          obj.time.startsWith('0000-') ||
           !Number.isFinite(Date.parse(obj.time)) ||
           new Date(obj.time).toISOString().slice(0, 23) !== obj.time.slice(0, 23) ||
           typeof obj.id !== 'string' ||
