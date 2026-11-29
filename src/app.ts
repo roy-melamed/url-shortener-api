@@ -44,6 +44,7 @@ import type { LinkManagement } from './management/service.ts';
 import { registerLinkManagement } from './management/routes.ts';
 import type { RedirectService } from './redirect/service.ts';
 import { registerRedirectRoutes } from './redirect/routes.ts';
+import { redirectObservation } from './redirect/diagnostics.ts';
 import type { QrService } from './qr/service.ts';
 import { registerQrRoutes } from './qr/routes.ts';
 import type { InProcessRequestLimiter } from './platform/request-limiter.ts';
@@ -178,6 +179,7 @@ export function buildApp({
       method: request.method,
       status: reply.statusCode,
       durationMs: Math.round(durationMs * 1000) / 1000,
+      redirect: redirectObservation(request),
       principal,
       ...(errors.has(request) ? { errorCode: errors.get(request) } : {}),
     });

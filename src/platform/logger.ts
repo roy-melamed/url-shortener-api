@@ -2,6 +2,7 @@
 import { pino, type Logger, type DestinationStream } from 'pino';
 import type { AppConfig } from './config.ts';
 import { ERROR_CODES, type ErrorCode } from './errors.ts';
+import type { RedirectObservation } from '../redirect/diagnostics.ts';
 
 export type AppLogger = Logger;
 export const REDACT_PATHS = ['authorization', 'set-cookie'];
@@ -14,6 +15,7 @@ export interface RequestCompletion {
   durationMs: number;
   principal: { type: 'user' | 'apikey'; id: string } | { type: 'anonymous'; id: null };
   errorCode?: ErrorCode;
+  redirect?: RedirectObservation;
 }
 
 interface LogState {
@@ -199,6 +201,11 @@ export function createLogger(config: AppConfig, options: CreateLoggerOptions = {
                 : record.status >= 400
                   ? 'client_error'
                   : 'success',
+            ...(record.redirect &&
+            ['active', 'expired', 'unknown', 'unavailable'].includes(record.redirect.result) &&
+            ['hit', 'miss'].includes(record.redirect.cache)
+              ? { redirect: record.redirect.result, cache: record.redirect.cache }
+              : {}),
           },
           ...(record.errorCode && ERROR_CODES.includes(record.errorCode)
             ? { errorCode: record.errorCode }

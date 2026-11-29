@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import { isIP } from 'node:net';
 import { AppError } from '../platform/errors.ts';
 import { ulid } from '../platform/ulid.ts';
+import { RedirectMetrics, type RedirectObservation } from './diagnostics.ts';
 
 export interface ClickMessage {
   eventId: string;
@@ -59,6 +60,7 @@ const unavailable = () => new AppError(503, 'INTERNAL', 'Redirect service unavai
 const missing = () => new AppError(404, 'NOT_FOUND', 'Link not found.');
 
 export class RedirectService {
+  readonly metrics = new RedirectMetrics();
   private readonly cache = new Map<string, Entry>();
   private readonly flights = new Set<string>();
   private readonly store: RedirectStore;
@@ -143,9 +145,23 @@ export class RedirectService {
         this.pending--;
       });
   }
-  async resolve(slug: string, ip: string, referrer?: string): Promise<string> {
-    if (!/^[A-Za-z0-9]{3,50}$/.test(slug) || slug === 'healthz' || slug === 'readyz')
+  async resolve(
+    slug: string,
+    ip: string,
+    referrer?: string,
+    observe?: (value: RedirectObservation) => void,
+  ): Promise<string> {
+    const report = (value: RedirectObservation) => {
+      try {
+        observe?.(value);
+      } catch {
+        /* Diagnostics must not change responses. */
+      }
+    };
+    if (!/^[A-Za-z0-9]{3,50}$/.test(slug) || slug === 'healthz' || slug === 'readyz') {
+      report({ result: 'unknown', cache: 'miss' });
       throw missing();
+    }
     const started = this.monotonic();
     let cached = this.cache.get(slug);
     if (cached && cached.until <= started) {
@@ -156,11 +172,18 @@ export class RedirectService {
       this.cache.delete(slug);
       this.cache.set(slug, cached);
     }
-    if (cached?.kind === 'negative') throw missing();
+    const cache = cached ? 'hit' : 'miss';
+    if (cached?.kind === 'negative') {
+      report({ result: 'unknown', cache });
+      throw missing();
+    }
     // At most one authority read per slug: request arrival order cannot prove
     // snapshot order. Competing requests fail closed instead of using stale data.
     // Keep the slot until the actual underlying work settles, even on timeout.
-    if (this.flights.has(slug) || this.flights.size >= 64) throw unavailable();
+    if (this.flights.has(slug) || this.flights.size >= 64) {
+      report({ result: 'unavailable', cache });
+      throw unavailable();
+    }
     this.flights.add(slug);
     let workDone = false,
       responseDone = false;
@@ -174,6 +197,7 @@ export class RedirectService {
         release();
       });
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let result: RedirectObservation['result'] = 'unavailable';
     try {
       const row = await Promise.race([
         work,
@@ -184,14 +208,17 @@ export class RedirectService {
       if (this.monotonic() - started >= 1000) throw unavailable();
       if (!row) {
         this.put(slug, { kind: 'negative', until: started + 30_000 });
+        result = 'unknown';
         throw missing();
       }
       if (row.expires_at && row.expires_at.getTime() <= this.wall()) {
         this.cache.delete(slug);
+        result = 'expired';
         throw new AppError(410, 'GONE', 'Link expired.');
       }
       if (row.disabled) {
         this.cache.delete(slug);
+        result = 'unknown';
         throw missing();
       }
       const destination =
@@ -210,6 +237,7 @@ export class RedirectService {
       }
       if (row.expires_at && row.expires_at.getTime() <= this.wall()) {
         this.cache.delete(slug);
+        result = 'expired';
         throw new AppError(410, 'GONE', 'Link expired.');
       }
       this.put(slug, {
@@ -221,6 +249,7 @@ export class RedirectService {
           row.destination === null && cached?.kind === 'positive' ? cached.until : started + 60_000,
       });
       this.emit(row.id, ip, referrer, this.wall());
+      result = 'active';
       return safe;
     } catch (error) {
       if (error instanceof AppError) throw error;
@@ -229,6 +258,7 @@ export class RedirectService {
       if (timer) clearTimeout(timer);
       responseDone = true;
       release();
+      report({ result, cache });
     }
   }
 }
