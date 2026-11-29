@@ -38,6 +38,84 @@ export function registerAnalyticsPostgresCases(getPool: () => Pool): void {
       referrerHost: 'example.invalid',
       countryCode: 'ZZ',
     });
+    it('groups repeated keys into one write per table on a real database', async () => {
+      const f = await fixture();
+      const statements: string[] = [];
+      const tracked = {
+        connect: async () => {
+          const client = await f.pool.connect();
+          return {
+            query: (text: string, values?: unknown[]) => {
+              statements.push(text);
+              return client.query(text, values);
+            },
+            release: (error?: Error) => client.release(error),
+          };
+        },
+      } as unknown as Pick<Pool, 'connect'>;
+      const events = Array.from({ length: 25 }, () => message(f.link));
+      events.push({ ...message(f.link), referrerHost: '(direct)' });
+      expect(await new ClickAggregator(tracked).aggregate(events)).toEqual({
+        accepted: 26,
+        duplicates: 0,
+        orphaned: 0,
+      });
+      expect(statements).toHaveLength(10);
+      for (const table of [
+        'click_buckets_daily',
+        'referrer_buckets_daily',
+        'country_buckets_daily',
+        'referrer_totals',
+        'country_totals',
+      ])
+        expect(statements.filter((sql) => sql.includes(`INSERT INTO ${table} `))).toHaveLength(1);
+      expect(
+        (await f.pool.query('SELECT click_count::text FROM links WHERE id=$1', [f.link])).rows[0]
+          .click_count,
+      ).toBe('26');
+      expect(
+        (
+          await f.pool.query(
+            "SELECT count::text FROM referrer_totals WHERE link_id=$1 AND referrer_host='(direct)'",
+            [f.link],
+          )
+        ).rows[0].count,
+      ).toBe('1');
+    });
+    it('concurrently handles opposite-order mixed links and duplicate tokens', async () => {
+      const f = await fixture();
+      const a = message(f.link),
+        b = message(f.other),
+        shared = message(f.link);
+      const c = message(f.link),
+        d = message(f.other);
+      const results = await Promise.all([
+        f.aggregator.aggregate([a, b, shared, a]),
+        f.aggregator.aggregate([d, shared, c]),
+      ]);
+      expect(results.reduce((sum, item) => sum + item.accepted, 0)).toBe(5);
+      expect(results.reduce((sum, item) => sum + item.duplicates, 0)).toBe(2);
+      for (const [id, count] of [
+        [f.link, '3'],
+        [f.other, '2'],
+      ]) {
+        expect(
+          (await f.pool.query('SELECT click_count::text FROM links WHERE id=$1', [id])).rows[0]
+            .click_count,
+        ).toBe(count);
+        for (const table of [
+          'click_buckets_daily',
+          'referrer_buckets_daily',
+          'country_buckets_daily',
+          'referrer_totals',
+          'country_totals',
+        ])
+          expect(
+            (await f.pool.query(`SELECT count::text FROM ${table} WHERE link_id=$1`, [id])).rows[0]
+              .count,
+          ).toBe(count);
+      }
+    });
     it('atomically deduplicates concurrent and repeated events, handles deleted links, and stores aggregate data only', async () => {
       const f = await fixture(),
         first = message(f.link),

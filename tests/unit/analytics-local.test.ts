@@ -4,6 +4,7 @@ import { ClickAggregator } from '../../src/analytics/aggregate.ts';
 import { AnalyticsMaintenance } from '../../src/analytics/maintenance.ts';
 import { ulid } from '../../src/platform/ulid.ts';
 import type { ClickMessage } from '../../src/redirect/service.ts';
+import { canonicalReferrerHost } from '../../src/redirect/referrer.ts';
 
 describe('local analytics input boundaries', () => {
   it('rejects malformed, excess, and non-contract data before opening storage', async () => {
@@ -22,6 +23,11 @@ describe('local analytics input boundaries', () => {
       { ...good, day: '0000-01-01' },
       { ...good, referrerHost: '192.0.2.1' },
       { ...good, referrerHost: '[2001:db8::1]' },
+      { ...good, referrerHost: '3221225985' },
+      { ...good, referrerHost: '0xc0000201' },
+      { ...good, referrerHost: '192.0.2.1.' },
+      { ...good, referrerHost: 'www.example.invalid' },
+      { ...good, referrerHost: 'EXAMPLE.INVALID' },
       { ...good, countryCode: 'usa' },
       { ...good, visitorIp: '192.0.2.1' },
     ])
@@ -30,6 +36,13 @@ describe('local analytics input boundaries', () => {
       'Invalid click batch.',
     );
     expect(connect).not.toHaveBeenCalled();
+  });
+  it('shares producer normalization for valid DNS and direct sentinel', () => {
+    expect(canonicalReferrerHost('https://WWW.Example.Invalid/path?private=x')).toBe(
+      'example.invalid',
+    );
+    expect(canonicalReferrerHost(undefined)).toBe('(direct)');
+    expect(canonicalReferrerHost('http://3221225985/')).toBe('(direct)');
   });
   it('rejects invalid maintenance times without opening storage', async () => {
     const connect = vi.fn();
