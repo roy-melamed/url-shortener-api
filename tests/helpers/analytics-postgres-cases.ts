@@ -5,6 +5,7 @@ import { ClickAggregator } from '../../src/analytics/aggregate.ts';
 import { AnalyticsMaintenance } from '../../src/analytics/maintenance.ts';
 import { ulid } from '../../src/platform/ulid.ts';
 import type { ClickMessage } from '../../src/redirect/service.ts';
+import { RedirectService } from '../../src/redirect/service.ts';
 
 export function registerAnalyticsPostgresCases(getPool: () => Pool): void {
   describe('URL-14 disposable PostgreSQL aggregation and maintenance', () => {
@@ -37,6 +38,55 @@ export function registerAnalyticsPostgresCases(getPool: () => Pool): void {
       day: '2026-01-10',
       referrerHost: 'example.invalid',
       countryCode: 'ZZ',
+    });
+    it('accepts actual in-process producer messages including a retained www label', async () => {
+      const f = await fixture();
+      const emitted: ClickMessage[] = [];
+      const service = new RedirectService({
+        store: {
+          lookup: async () => ({
+            id: f.link,
+            revision: '0',
+            expires_at: null,
+            disabled: false,
+            destination: 'https://destination.example.invalid/',
+          }),
+        },
+        producer: {
+          enqueue: async (value) => {
+            emitted.push(value);
+          },
+        },
+      });
+      for (const referrer of [
+        'https://www.www.example.invalid/path?private=x',
+        'https://www.example.invalid/',
+        'http://192.0.2.9/private',
+      ])
+        await service.resolve('Example', '192.0.2.1', referrer);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(emitted.map((entry) => entry.referrerHost)).toEqual([
+        'www.example.invalid',
+        'example.invalid',
+        '(direct)',
+      ]);
+      expect(await f.aggregator.aggregate(emitted)).toEqual({
+        accepted: 3,
+        duplicates: 0,
+        orphaned: 0,
+      });
+      expect(
+        (
+          await f.pool.query(
+            'SELECT referrer_host,count::text FROM referrer_totals WHERE link_id=$1 ORDER BY referrer_host',
+            [f.link],
+          )
+        ).rows,
+      ).toEqual([
+        { referrer_host: '(direct)', count: '1' },
+        { referrer_host: 'example.invalid', count: '1' },
+        { referrer_host: 'www.example.invalid', count: '1' },
+      ]);
     });
     it('groups repeated keys into one write per table on a real database', async () => {
       const f = await fixture();

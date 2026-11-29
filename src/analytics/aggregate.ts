@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import { isCanonicalUuid } from '../auth/api-keys.ts';
 import type { ClickMessage } from '../redirect/service.ts';
-import { canonicalReferrerHost } from '../redirect/referrer.ts';
+import { isCanonicalReferrerHost } from '../redirect/referrer.ts';
 
 /** Only the privacy-safe producer contract is accepted; no payload is persisted. */
 function validate(message: ClickMessage): void {
@@ -20,8 +20,7 @@ function validate(message: ClickMessage): void {
     typeof message.countryCode !== 'string' ||
     !/^[A-Z]{2}$/.test(message.countryCode) ||
     typeof message.referrerHost !== 'string' ||
-    (message.referrerHost !== '(direct)' &&
-      canonicalReferrerHost(`http://${message.referrerHost}/`) !== message.referrerHost)
+    !isCanonicalReferrerHost(message.referrerHost)
   )
     throw new Error('Invalid click message.');
 }
