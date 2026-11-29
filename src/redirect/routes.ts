@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { RedirectService } from './service.ts';
+import { recordRedirect } from './diagnostics.ts';
 
 export function registerRedirectRoutes(app: FastifyInstance, redirect: RedirectService): void {
   app.addHook('onSend', async (request, reply) => {
@@ -10,6 +11,10 @@ export function registerRedirectRoutes(app: FastifyInstance, redirect: RedirectS
       request.params.slug,
       request.ip,
       request.headers.referer,
+      (observation) => {
+        recordRedirect(request, observation);
+        redirect.metrics.record(observation);
+      },
     );
     return reply.code(302).header('Location', location).send();
   });
