@@ -76,6 +76,9 @@ const authErrors = [400, 401, 403, 404, 429, 503];
 
 export const routeSchemas = {
   health: { response: { 200: object({ status: { type: 'string', enum: ['ok'] } }) } },
+  ready: {
+    response: responses({ 200: object({ status: { type: 'string', enum: ['ok'] } }) }, [503]),
+  },
   redirect: {
     params: object({ slug: text }),
     response: responses({ 302: { type: 'null' } }, [404, 410, 503]),

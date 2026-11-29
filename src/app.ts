@@ -61,6 +61,8 @@ import {
 
 export interface BuildAppOptions {
   config: AppConfig;
+  /** Explicit, bounded dependency probe; absent from standalone app fixtures. */
+  readiness?: () => Promise<boolean>;
   /** Privacy-protected createLogger instance (tests/custom destinations). */
   logger?: AppLogger;
   /** Explicit account dependencies; no production key/mail/pool defaults. */
@@ -140,6 +142,7 @@ function mapError(error: unknown): MappedError {
  */
 export function buildApp({
   config,
+  readiness,
   logger,
   accounts,
   bearerAuth,
@@ -281,11 +284,15 @@ export function buildApp({
       );
   });
 
-  // Liveness — no dependency checks (FR-10.2, design §3.3/§8.5). Readiness
-  // (`/readyz`, DB `SELECT 1`) lands with the DB pool ticket.
+  // Liveness has no dependency checks; readiness uses the injected pool probe.
   app.get('/healthz', { schema: contractSchema(routeSchemas.health) }, async () => ({
     status: 'ok',
   }));
+  if (readiness)
+    app.get('/readyz', { schema: contractSchema(routeSchemas.ready) }, async () => {
+      if (!(await readiness())) throw new AppError(503, 'INTERNAL', 'Service unavailable.');
+      return { status: 'ok' };
+    });
 
   if (accounts) registerPasswordAccountRoutes(app, accounts);
   if (bearerAuth) registerApiKeyRoutes(app, bearerAuth.authentication, bearerAuth.apiKeys);
