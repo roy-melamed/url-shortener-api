@@ -75,10 +75,30 @@ const responses = (success: Record<string, unknown>, statuses: number[]) => ({
 const authErrors = [400, 401, 403, 404, 429, 503];
 const accountCredentials = (registration: boolean) =>
   object({
-    email: { type: 'string', format: 'email', maxLength: 254 },
-    password: { type: 'string', minLength: registration ? 12 : 1, maxLength: 128 },
+    email: {
+      type: 'string',
+      format: 'email',
+      maxLength: 254,
+      description:
+        'Runtime additionally applies its existing strict email validation and lowercases the address.',
+    },
+    password: {
+      type: 'string',
+      minLength: registration ? 6 : 1,
+      maxLength: 128,
+      description: registration
+        ? 'Runtime requires at least 12 UTF-16 code units, at most 128 Unicode code points, and valid UTF-8 round-trip. JSON Schema length counts Unicode code points; its minimum is necessary but not sufficient.'
+        : 'Runtime requires 1–128 Unicode code points and valid UTF-8 round-trip.',
+    },
   });
-const accountToken = object({ token: { type: 'string', maxLength: 128 } });
+const accountToken = object({
+  token: {
+    type: 'string',
+    maxLength: 128,
+    description:
+      'Runtime enforces the appropriate opaque token prefix, canonical identifier, secret shape and token state.',
+  },
+});
 const accountSession = object({
   accessToken: text,
   refreshToken: text,
@@ -94,7 +114,7 @@ export const routeSchemas = {
         201: object({
           id: uuid,
           email: { type: 'string', format: 'email' },
-          emailVerified: { type: 'boolean' },
+          emailVerified: { type: 'boolean', enum: [false] },
         }),
       },
       [400, 409, 413, 415, 503],

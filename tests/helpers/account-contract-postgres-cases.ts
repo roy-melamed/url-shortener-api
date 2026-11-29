@@ -59,6 +59,14 @@ export function registerAccountContractPostgresCases(getPool: () => Pool) {
       >;
       const ajv = new Ajv({ strict: false });
       (addFormats as unknown as (instance: Ajv) => void)(ajv);
+      const registration = paths['/v1/users']!.post! as unknown as {
+        requestBody: { content: { 'application/json': { schema: object } } };
+        responses: { '201': { content: { 'application/json': { schema: object } } } };
+      };
+      const validInput = ajv.compile(registration.requestBody.content['application/json'].schema);
+      const validCreated = ajv.compile(
+        registration.responses['201'].content['application/json'].schema,
+      );
       const check = (
         path: string,
         method: string,
@@ -84,6 +92,27 @@ export function registerAccountContractPostgresCases(getPool: () => Pool) {
         const payload = { email: 'contract@example.invalid', password: 'synthetic-long-password' };
         const registered = await app.inject({ method: 'POST', url: '/v1/users', payload });
         check('/v1/users', 'post', 201, registered);
+        expect(registered.json().emailVerified).toBe(false);
+        expect(validCreated(registered.json())).toBe(true);
+        expect(validCreated({ ...registered.json(), emailVerified: true })).toBe(false);
+        for (const [index, password, schemaAccepts, status] of [
+          [7, 'a'.repeat(5), false, 400],
+          [0, 'a'.repeat(11), true, 400],
+          [1, 'a'.repeat(12), true, 201],
+          [2, '😀'.repeat(5), false, 400],
+          [3, '😀'.repeat(6), true, 201],
+          [4, `${'😀'.repeat(5)}a`, true, 400],
+          [5, '😀'.repeat(64), true, 201],
+          [6, '😀'.repeat(65), true, 201],
+          [8, '😀'.repeat(128), true, 201],
+          [9, '😀'.repeat(129), false, 400],
+        ] as const) {
+          const boundary = { email: `boundary${index}@example.invalid`, password };
+          expect(validInput(boundary)).toBe(schemaAccepts);
+          const reply = await app.inject({ method: 'POST', url: '/v1/users', payload: boundary });
+          check('/v1/users', 'post', status, reply);
+          if (status === 201) expect(reply.json().emailVerified).toBe(false);
+        }
         const duplicate = await app.inject({ method: 'POST', url: '/v1/users', payload });
         check('/v1/users', 'post', 409, duplicate);
         const badBody = await app.inject({

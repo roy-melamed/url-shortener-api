@@ -1225,7 +1225,13 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "properties": { "token": { "maxLength": 128, "type": "string" } },
+                "properties": {
+                  "token": {
+                    "description": "Runtime enforces the appropriate opaque token prefix, canonical identifier, secret shape and token state.",
+                    "maxLength": 128,
+                    "type": "string"
+                  }
+                },
                 "required": ["token"],
                 "type": "object"
               }
@@ -1621,8 +1627,18 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "email": { "format": "email", "maxLength": 254, "type": "string" },
-                  "password": { "maxLength": 128, "minLength": 1, "type": "string" }
+                  "email": {
+                    "description": "Runtime additionally applies its existing strict email validation and lowercases the address.",
+                    "format": "email",
+                    "maxLength": 254,
+                    "type": "string"
+                  },
+                  "password": {
+                    "description": "Runtime requires 1–128 Unicode code points and valid UTF-8 round-trip.",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                  }
                 },
                 "required": ["email", "password"],
                 "type": "object"
@@ -2033,7 +2049,13 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "properties": { "token": { "maxLength": 128, "type": "string" } },
+                "properties": {
+                  "token": {
+                    "description": "Runtime enforces the appropriate opaque token prefix, canonical identifier, secret shape and token state.",
+                    "maxLength": 128,
+                    "type": "string"
+                  }
+                },
                 "required": ["token"],
                 "type": "object"
               }
@@ -8053,8 +8075,18 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "email": { "format": "email", "maxLength": 254, "type": "string" },
-                  "password": { "maxLength": 128, "minLength": 12, "type": "string" }
+                  "email": {
+                    "description": "Runtime additionally applies its existing strict email validation and lowercases the address.",
+                    "format": "email",
+                    "maxLength": 254,
+                    "type": "string"
+                  },
+                  "password": {
+                    "description": "Runtime requires at least 12 UTF-16 code units, at most 128 Unicode code points, and valid UTF-8 round-trip. JSON Schema length counts Unicode code points; its minimum is necessary but not sufficient.",
+                    "maxLength": 128,
+                    "minLength": 6,
+                    "type": "string"
+                  }
                 },
                 "required": ["email", "password"],
                 "type": "object"
@@ -8071,7 +8103,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "email": { "format": "email", "type": "string" },
-                    "emailVerified": { "type": "boolean" },
+                    "emailVerified": { "enum": [false], "type": "boolean" },
                     "id": {
                       "format": "uuid",
                       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
