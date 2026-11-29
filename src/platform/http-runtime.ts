@@ -1,9 +1,12 @@
-import { createPublicKey } from 'node:crypto';
+import { createPrivateKey, createPublicKey } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.ts';
 import { ApiKeys } from '../auth/api-keys.ts';
 import { BearerAuthentication } from '../auth/bearer-auth.ts';
-import { JoseAccessTokenVerifier } from '../auth/crypto.ts';
+import { ArgonPasswords, JoseAccessTokens, JoseAccessTokenVerifier } from '../auth/crypto.ts';
+import { PasswordAccounts } from '../auth/accounts.ts';
+import { PostgresAccountStore } from '../auth/postgres-store.ts';
+import { SmtpVerificationMailer, type MailTransport } from './verification-mail.ts';
 import { PostgresApiKeyStore } from '../auth/postgres-api-key-store.ts';
 import { LinkCreation } from '../links/create.ts';
 import { PostgresLinkCreationStore } from '../links/postgres-create-store.ts';
@@ -19,9 +22,19 @@ import { processRequestLimiter } from './process-request-limiter.ts';
  * All targets/trust settings come from explicit environment injection. No
  * generated/fallback keys, signing capability, provider discovery or test stores.
  */
+export interface RuntimeAccountOptions {
+  privateKeyPem: string;
+  mailTransport: MailTransport;
+  mailFrom: string;
+  verificationEndpoint: string;
+  emailTokenTtlMs: number;
+  refreshTokenTtlMs: number;
+}
+
 export function buildRuntimeApp(
   environment: NodeJS.ProcessEnv = process.env,
   instrument?: (app: FastifyInstance) => void,
+  accountOptions?: RuntimeAccountOptions,
 ) {
   const config = loadConfig(environment);
   let verifier: JoseAccessTokenVerifier;
@@ -60,6 +73,36 @@ export function buildRuntimeApp(
       'Invalid HTTP runtime configuration: require PUBLIC_BASE_URL and JWT_PUBLIC_KEY_PEM/JWT_ISSUER/JWT_AUDIENCE/JWT_KEY_ID.',
     );
   }
+  let accountDependencies: { tokens: JoseAccessTokens; mailer: SmtpVerificationMailer } | undefined;
+  if (accountOptions !== undefined) {
+    try {
+      if (!accountOptions || typeof accountOptions.mailTransport?.sendMail !== 'function')
+        throw new Error();
+      const privateKey = createPrivateKey(accountOptions.privateKeyPem);
+      const publicKey = createPublicKey(environment.JWT_PUBLIC_KEY_PEM!);
+      if (!createPublicKey(privateKey).equals(publicKey)) throw new Error();
+      const endpoint = new URL(accountOptions.verificationEndpoint);
+      if (endpoint.origin !== origin) throw new Error();
+      const mailer = new SmtpVerificationMailer(
+        accountOptions.mailTransport,
+        accountOptions.mailFrom,
+        accountOptions.verificationEndpoint,
+      );
+      for (const ttl of [accountOptions.emailTokenTtlMs, accountOptions.refreshTokenTtlMs]) {
+        if (!Number.isSafeInteger(ttl) || ttl <= 0 || ttl > 365 * 86_400_000) throw new Error();
+      }
+      const tokens = new JoseAccessTokens({
+        privateKey,
+        publicKey,
+        issuer: environment.JWT_ISSUER!,
+        audience: environment.JWT_AUDIENCE!,
+        kid: environment.JWT_KEY_ID!,
+      });
+      accountDependencies = { tokens, mailer };
+    } catch {
+      throw new ConfigError('Invalid explicit password-account configuration.');
+    }
+  }
   // pg.Pool is lazy: boot/health/anonymous401 open no database connection.
   const pool = createPool(config);
   const apiKeys = new ApiKeys(new PostgresApiKeyStore(pool));
@@ -70,6 +113,16 @@ export function buildRuntimeApp(
   });
   const app = buildApp({
     config,
+    accounts: accountDependencies
+      ? new PasswordAccounts({
+          store: new PostgresAccountStore(pool),
+          passwords: new ArgonPasswords(),
+          accessTokens: accountDependencies.tokens,
+          mailer: accountDependencies.mailer,
+          emailTokenTtlMs: accountOptions!.emailTokenTtlMs,
+          refreshTokenTtlMs: accountOptions!.refreshTokenTtlMs,
+        })
+      : undefined,
     bearerAuth: { authentication, apiKeys },
     links,
     management: new LinkManagement(pool, origin),

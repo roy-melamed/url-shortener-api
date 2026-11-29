@@ -12,6 +12,55 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('production HTTP runtime composition', () => {
+  it('requires consistent explicitly supplied account dependencies before database access', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const other = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const env = runtimeFixtureEnvironment({
+      JWT_PUBLIC_KEY_PEM: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    });
+    const options = {
+      privateKeyPem: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      mailTransport: { sendMail: async () => undefined },
+      mailFrom: 'test@example.invalid',
+      verificationEndpoint: 'https://short.example.invalid/v1/auth/emails/verify',
+      emailTokenTtlMs: 60_000,
+      refreshTokenTtlMs: 120_000,
+    };
+    const connect = vi.spyOn(Pool.prototype, 'connect');
+    for (const bad of [
+      {
+        ...options,
+        privateKeyPem: other.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      },
+      { ...options, privateKeyPem: 'broken-secret' },
+      { ...options, mailFrom: '' },
+      { ...options, verificationEndpoint: 'https://other.invalid/v1/auth/emails/verify' },
+      { ...options, emailTokenTtlMs: 0 },
+      { ...options, mailTransport: {} },
+    ]) {
+      expect(() => buildRuntimeApp(env, undefined, bad as typeof options)).toThrow(
+        'Invalid explicit password-account configuration.',
+      );
+    }
+    expect(connect).not.toHaveBeenCalled();
+    const disabled = buildRuntimeApp(env);
+    expect(
+      (
+        await disabled.app.inject({
+          method: 'POST',
+          url: '/v1/users',
+          payload: { email: 'test@example.invalid', password: 'fixture-password' },
+        })
+      ).statusCode,
+    ).toBe(404);
+    await disabled.app.close();
+    const enabled = buildRuntimeApp(env, undefined, options);
+    expect(
+      (await enabled.app.inject({ method: 'POST', url: '/v1/users', payload: {} })).statusCode,
+    ).toBe(400);
+    expect(connect).not.toHaveBeenCalled();
+    await enabled.app.close();
+  });
   it('registers real routes with lazy real persistence, no anonymous DB access, and owned pool shutdown', async () => {
     const query = vi.spyOn(Pool.prototype, 'query'),
       connect = vi.spyOn(Pool.prototype, 'connect'),

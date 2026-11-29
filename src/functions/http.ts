@@ -20,7 +20,7 @@
  * local runtime never uses this factory (it uses `src/index.ts` + `listen`).
  */
 import awsLambdaFastify, { type PromiseHandler } from 'aws-lambda-fastify';
-import { buildRuntimeApp } from '../platform/http-runtime.ts';
+import { buildRuntimeApp, type RuntimeAccountOptions } from '../platform/http-runtime.ts';
 
 /**
  * Build the API Gateway (HTTP API v2) → Fastify handler.
@@ -29,8 +29,11 @@ import { buildRuntimeApp } from '../platform/http-runtime.ts';
  *   database, public JWT trust settings or public origin are absent/invalid.
  *   No secret-ARN discovery or fallback credentials are performed here.
  */
-export function createHttpHandler(): PromiseHandler {
-  const { app } = buildRuntimeApp();
+export function createHttpHandler(
+  environment: NodeJS.ProcessEnv = process.env,
+  accountOptions?: RuntimeAccountOptions,
+): PromiseHandler {
+  const { app } = buildRuntimeApp(environment, undefined, accountOptions);
   const bridge = awsLambdaFastify(app);
   // Warm routing/table once per cold start (URL-7 semantics, preserved).
   const ready = app.ready();
