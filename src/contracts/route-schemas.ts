@@ -73,8 +73,50 @@ const responses = (success: Record<string, unknown>, statuses: number[]) => ({
   ...Object.fromEntries([...statuses, 500].map((status) => [String(status), error])),
 });
 const authErrors = [400, 401, 403, 404, 429, 503];
+const accountCredentials = (registration: boolean) =>
+  object({
+    email: { type: 'string', format: 'email', maxLength: 254 },
+    password: { type: 'string', minLength: registration ? 12 : 1, maxLength: 128 },
+  });
+const accountToken = object({ token: { type: 'string', maxLength: 128 } });
+const accountSession = object({
+  accessToken: text,
+  refreshToken: text,
+  tokenType: { type: 'string', enum: ['Bearer'] },
+  expiresIn: { type: 'integer', enum: [900] },
+});
 
 export const routeSchemas = {
+  accountRegister: {
+    body: accountCredentials(true),
+    response: responses(
+      {
+        201: object({
+          id: uuid,
+          email: { type: 'string', format: 'email' },
+          emailVerified: { type: 'boolean' },
+        }),
+      },
+      [400, 409, 413, 415, 503],
+    ),
+  },
+  accountLogin: {
+    body: accountCredentials(false),
+    response: responses({ 200: accountSession }, [400, 401, 413, 415, 503]),
+  },
+  accountRefresh: {
+    body: accountToken,
+    response: responses({ 200: accountSession }, [400, 401, 413, 415, 503]),
+  },
+  accountVerify: {
+    body: accountToken,
+    response: responses({ 204: { type: 'null' } }, [400, 401, 413, 415, 503]),
+  },
+  accountDelete: {
+    security: jwtSecurity,
+    description: 'JWT session only; API keys cannot delete accounts.',
+    response: responses({ 204: { type: 'null' } }, [401, 503]),
+  },
   health: { response: { 200: object({ status: { type: 'string', enum: ['ok'] } }) } },
   ready: {
     response: responses({ 200: object({ status: { type: 'string', enum: ['ok'] } }) }, [503]),
@@ -230,13 +272,15 @@ export function contractSchema(documentation: object) {
       if (
         name === 'redirect' ||
         name?.startsWith('key') ||
+        name?.startsWith('account') ||
         name === 'linkCreate' ||
         name === 'linkList' ||
         (name === 'analytics' && ['200', '403', '404', '503'].includes(status)) ||
         (name === 'qr' && status === '200')
       )
         headers['Cache-Control'] = header('no-store when applied by the route.');
-      if (name?.startsWith('key')) headers.Pragma = header('no-cache');
+      if (name?.startsWith('key') || name?.startsWith('account'))
+        headers.Pragma = header('no-cache');
       if (name === 'qr' && status === '200') headers['Content-Disposition'] = header();
       const content =
         name === 'qr' && status === '200'
