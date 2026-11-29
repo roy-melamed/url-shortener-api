@@ -1,8 +1,8 @@
 import type { Pool } from 'pg';
-import { isIP } from 'node:net';
 import { AppError } from '../platform/errors.ts';
 import { ulid } from '../platform/ulid.ts';
 import { RedirectMetrics, type RedirectObservation } from './diagnostics.ts';
+import { canonicalReferrerHost } from './referrer.ts';
 
 export interface ClickMessage {
   eventId: string;
@@ -98,33 +98,13 @@ export class RedirectService {
     }
   }
   private emit(linkId: string, ip: string, referrer: string | undefined, now: number) {
-    let countryCode = 'ZZ',
-      referrerHost = '(direct)';
+    let countryCode = 'ZZ';
+    const referrerHost = canonicalReferrerHost(referrer);
     try {
       const country = this.geo?.(ip);
       if (country && /^[A-Z]{2}$/.test(country)) countryCode = country;
     } catch {
       /* GeoIP failure is not a redirect failure. */
-    }
-    try {
-      if (referrer && referrer.length <= 2048) {
-        const url = new URL(referrer);
-        const host = url.hostname
-          .toLowerCase()
-          .replace(/^www\./, '')
-          .replace(/\.$/, '');
-        const literal = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-        const labels = host.split('.');
-        if (
-          ['http:', 'https:'].includes(url.protocol) &&
-          !isIP(literal) &&
-          host.length <= 253 &&
-          labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-        )
-          referrerHost = host;
-      }
-    } catch {
-      /* Invalid referrer is direct. */
     }
     if (!this.producer || this.pending >= 128) {
       this.reportEmissionFailure();

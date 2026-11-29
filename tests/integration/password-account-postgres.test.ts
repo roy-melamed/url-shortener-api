@@ -14,6 +14,7 @@ import { registerLinkCreationPostgresCases } from '../helpers/link-creation-post
 import { registerHttpRuntimePostgresCases } from '../helpers/http-runtime-postgres-cases.ts';
 import { registerLinkManagementPostgresCases } from '../helpers/link-management-postgres-cases.ts';
 import { registerRedirectPostgresCases } from '../helpers/redirect-postgres-cases.ts';
+import { registerAnalyticsPostgresCases } from '../helpers/analytics-postgres-cases.ts';
 
 const databaseUrl = process.env.TEST_ACCOUNT_DATABASE_URL;
 const suite = databaseUrl ? describe : describe.skip;
@@ -31,6 +32,7 @@ suite('real PostgreSQL account transactions and URL-8 cascade contract', () => {
   registerHttpRuntimePostgresCases(() => pool);
   registerLinkManagementPostgresCases(() => pool);
   registerRedirectPostgresCases(() => pool);
+  registerAnalyticsPostgresCases(() => pool);
   beforeAll(async () => {
     const url = new URL(databaseUrl!);
     if (url.hostname !== '127.0.0.1' || url.pathname !== '/account_auth_test')
