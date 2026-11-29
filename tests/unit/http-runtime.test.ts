@@ -43,7 +43,22 @@ describe('production HTTP runtime composition', () => {
       );
     }
     expect(connect).not.toHaveBeenCalled();
-    const disabled = buildRuntimeApp(env);
+    const routes = [
+      'POST /v1/users',
+      'POST /v1/auth/sessions',
+      'POST /v1/auth/tokens/refresh',
+      'POST /v1/auth/emails/verify',
+      'DELETE /v1/me',
+    ];
+    const disabledRoutes: string[] = [];
+    const enabledRoutes: string[] = [];
+    const observe = (target: string[]) => (app: import('fastify').FastifyInstance) => {
+      app.addHook('onRoute', (route) => {
+        for (const method of Array.isArray(route.method) ? route.method : [route.method])
+          target.push(`${method} ${route.url}`);
+      });
+    };
+    const disabled = buildRuntimeApp(env, observe(disabledRoutes));
     expect(
       (
         await disabled.app.inject({
@@ -53,11 +68,13 @@ describe('production HTTP runtime composition', () => {
         })
       ).statusCode,
     ).toBe(404);
+    for (const route of routes) expect(disabledRoutes).not.toContain(route);
     await disabled.app.close();
-    const enabled = buildRuntimeApp(env, undefined, options);
+    const enabled = buildRuntimeApp(env, observe(enabledRoutes), options);
     expect(
       (await enabled.app.inject({ method: 'POST', url: '/v1/users', payload: {} })).statusCode,
     ).toBe(400);
+    for (const route of routes) expect(enabledRoutes).toContain(route);
     expect(connect).not.toHaveBeenCalled();
     await enabled.app.close();
   });

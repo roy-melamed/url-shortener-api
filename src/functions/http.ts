@@ -28,7 +28,8 @@ import { buildRuntimeApp, type RuntimeAccountOptions } from '../platform/http-ru
  *
  * @throws {ConfigError} at construction time (cold start) when the injected
  *   database, public JWT trust settings or public origin are absent/invalid.
- *   No secret-ARN discovery or fallback credentials are performed here.
+ *   Optional account dependencies are injected explicitly and validated by the
+ *   shared factory. No secret-ARN discovery or fallback credentials are used.
  */
 export function createHttpHandler(
   environment: NodeJS.ProcessEnv = process.env,

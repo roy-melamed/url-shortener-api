@@ -107,6 +107,14 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
           expect(registered.status).toBe(201);
           expect(messages).toHaveLength(1);
           const verification = JSON.parse(messages[0]!.split('\n')[1]!) as { token: string };
+          expect(
+            (
+              await request('POST', '/v1/auth/sessions', {
+                ...credentials,
+                password: 'incorrect-password',
+              })
+            ).status,
+          ).toBe(401);
           const login = await request('POST', '/v1/auth/sessions', credentials);
           expect(login.status).toBe(200);
           const session = JSON.parse(login.body) as { accessToken: string; refreshToken: string };
@@ -142,6 +150,15 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
             (await request('POST', '/v1/auth/tokens/refresh', { token: session.refreshToken }))
               .status,
           ).toBe(401);
+          const keyReply = await request(
+            'POST',
+            '/v1/auth/api-keys',
+            { name: 'fixture' },
+            session.accessToken,
+          );
+          expect(keyReply.status).toBe(201);
+          const apiKey = (JSON.parse(keyReply.body) as { key: string }).key;
+          expect((await request('DELETE', '/v1/me', undefined, apiKey)).status).toBe(401);
           expect((await request('DELETE', '/v1/me')).status).toBe(401);
           expect((await request('DELETE', '/v1/me', undefined, session.accessToken)).status).toBe(
             204,
@@ -176,6 +193,7 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
             verification.token,
             session.accessToken,
             session.refreshToken,
+            apiKey,
             expired.token,
           ]) {
             expect(logs).not.toContain(secret);

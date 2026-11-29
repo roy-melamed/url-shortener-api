@@ -18,9 +18,9 @@ import { ConfigError, loadConfig } from './config.ts';
 import { createPool } from './db.ts';
 import { processRequestLimiter } from './process-request-limiter.ts';
 
-/** Production composition root shared by local and Lambda entrypoints.
- * All targets/trust settings come from explicit environment injection. No
- * generated/fallback keys, signing capability, provider discovery or test stores.
+/** Shared composition root for local and Lambda entrypoints.
+ * The default remains verifier-only. Account signing and mail require explicit
+ * caller-supplied dependencies; no fallback keys or provider discovery.
  */
 export interface RuntimeAccountOptions {
   privateKeyPem: string;
