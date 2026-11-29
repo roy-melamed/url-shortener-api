@@ -42,6 +42,8 @@ import type { LinkCreation } from './links/create.ts';
 import { registerLinkCreation } from './links/routes.ts';
 import type { LinkManagement } from './management/service.ts';
 import { registerLinkManagement } from './management/routes.ts';
+import type { AnalyticsRead } from './analytics/read.ts';
+import { registerAnalyticsRoutes } from './analytics/routes.ts';
 import type { RedirectService } from './redirect/service.ts';
 import { registerRedirectRoutes } from './redirect/routes.ts';
 import { redirectObservation } from './redirect/diagnostics.ts';
@@ -66,6 +68,7 @@ export interface BuildAppOptions {
   bearerAuth?: { authentication: BearerAuthentication; apiKeys: ApiKeys };
   links?: LinkCreation;
   management?: LinkManagement;
+  analytics?: AnalyticsRead;
   redirect?: RedirectService;
   qr?: QrService;
   /** Explicit process-owned shared override for tests/custom composition. */
@@ -139,6 +142,7 @@ export function buildApp({
   bearerAuth,
   links,
   management,
+  analytics,
   redirect,
   qr,
   requestLimiter = processRequestLimiter,
@@ -147,6 +151,8 @@ export function buildApp({
     throw new Error('Link creation requires trusted bearer authentication.');
   if (management && !bearerAuth)
     throw new Error('Link management requires trusted bearer authentication.');
+  if (analytics && !bearerAuth)
+    throw new Error('Analytics requires trusted bearer authentication.');
   if (qr && !bearerAuth) throw new Error('QR downloads require trusted bearer authentication.');
   // Typed as FastifyBaseLogger so the instance keeps Fastify's default logger
   // generic (the pino AppLogger is structurally assignable to it).
@@ -280,6 +286,8 @@ export function buildApp({
     registerLinkCreation(app, links, bearerAuth.authentication, requestLimiter);
   if (management && bearerAuth)
     registerLinkManagement(app, management, bearerAuth.authentication, requestLimiter);
+  if (analytics && bearerAuth)
+    registerAnalyticsRoutes(app, analytics, bearerAuth.authentication, requestLimiter);
   if (qr && bearerAuth) registerQrRoutes(app, qr, bearerAuth.authentication, requestLimiter);
   if (redirect) registerRedirectRoutes(app, redirect);
 
