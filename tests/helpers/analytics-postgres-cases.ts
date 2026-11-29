@@ -1,0 +1,217 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool } from 'pg';
+import { describe, expect, it } from 'vitest';
+import { ClickAggregator } from '../../src/analytics/aggregate.ts';
+import { AnalyticsMaintenance } from '../../src/analytics/maintenance.ts';
+import { ulid } from '../../src/platform/ulid.ts';
+import type { ClickMessage } from '../../src/redirect/service.ts';
+
+export function registerAnalyticsPostgresCases(getPool: () => Pool): void {
+  describe('URL-14 disposable PostgreSQL aggregation and maintenance', () => {
+    async function fixture() {
+      const pool = getPool();
+      await pool.query('TRUNCATE click_event_dedup');
+      await pool.query('TRUNCATE idempotency_records');
+      const user = randomUUID(),
+        link = randomUUID(),
+        other = randomUUID();
+      await pool.query('INSERT INTO users (id,email) VALUES ($1,$2)', [
+        user,
+        `${user}@example.invalid`,
+      ]);
+      for (const [id, slug] of [
+        [link, 'AggTarget'],
+        [other, 'AggControl'],
+      ]) {
+        await pool.query('INSERT INTO slug_reservations (slug) VALUES ($1)', [slug]);
+        await pool.query(
+          'INSERT INTO links (id,user_id,slug,destination_url) VALUES ($1,$2,$3,$4)',
+          [id, user, slug, 'https://example.invalid/'],
+        );
+      }
+      return { pool, link, other, aggregator: new ClickAggregator(pool) };
+    }
+    const message = (linkId: string): ClickMessage => ({
+      eventId: ulid(),
+      linkId,
+      day: '2026-01-10',
+      referrerHost: 'example.invalid',
+      countryCode: 'ZZ',
+    });
+    it('atomically deduplicates concurrent and repeated events, handles deleted links, and stores aggregate data only', async () => {
+      const f = await fixture(),
+        first = message(f.link),
+        second = message(f.link);
+      const results = await Promise.all([
+        f.aggregator.aggregate([first, second]),
+        f.aggregator.aggregate([first, second]),
+      ]);
+      expect(results.reduce((sum, item) => sum + item.accepted, 0)).toBe(2);
+      expect(results.reduce((sum, item) => sum + item.duplicates, 0)).toBe(2);
+      expect(
+        (await f.pool.query('SELECT click_count::text FROM links WHERE id=$1', [f.link])).rows[0]
+          .click_count,
+      ).toBe('2');
+      for (const table of [
+        'click_buckets_daily',
+        'referrer_buckets_daily',
+        'country_buckets_daily',
+        'referrer_totals',
+        'country_totals',
+      ])
+        expect(
+          (await f.pool.query(`SELECT count::text FROM ${table} WHERE link_id=$1`, [f.link]))
+            .rows[0].count,
+        ).toBe('2');
+      expect(
+        (await f.pool.query('SELECT country_code FROM country_totals WHERE link_id=$1', [f.link]))
+          .rows[0].country_code,
+      ).toBe('ZZ');
+      expect(
+        (
+          await f.pool.query(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='click_event_dedup' ORDER BY column_name",
+          )
+        ).rows.map((r) => r.column_name),
+      ).toEqual(['created_at', 'event_id']);
+      await f.pool.query('DELETE FROM links WHERE id=$1', [f.link]);
+      const late = message(f.link);
+      expect(await f.aggregator.aggregate([late])).toEqual({
+        accepted: 0,
+        duplicates: 0,
+        orphaned: 1,
+      });
+      expect(await f.aggregator.aggregate([late])).toEqual({
+        accepted: 0,
+        duplicates: 1,
+        orphaned: 0,
+      });
+      for (const table of [
+        'click_buckets_daily',
+        'referrer_buckets_daily',
+        'country_buckets_daily',
+        'referrer_totals',
+        'country_totals',
+      ])
+        expect(
+          (await f.pool.query(`SELECT count(*)::int AS n FROM ${table} WHERE link_id=$1`, [f.link]))
+            .rows[0].n,
+        ).toBe(0);
+      expect(
+        (await f.pool.query("SELECT slug FROM slug_reservations WHERE slug='AggTarget'")).rows,
+      ).toHaveLength(1);
+    });
+    it('rolls back the dedup claim and all increments when a later update fails', async () => {
+      const f = await fixture(),
+        first = message(f.link),
+        failure = message(f.other);
+      await f.pool.query('UPDATE links SET click_count=9223372036854775807 WHERE id=$1', [f.other]);
+      await expect(f.aggregator.aggregate([first, failure])).rejects.toThrow();
+      expect(
+        (
+          await f.pool.query(
+            'SELECT count(*)::int AS n FROM click_event_dedup WHERE event_id=ANY($1::text[])',
+            [[first.eventId, failure.eventId]],
+          )
+        ).rows[0].n,
+      ).toBe(0);
+      expect(
+        (await f.pool.query('SELECT click_count::text FROM links WHERE id=$1', [f.link])).rows[0]
+          .click_count,
+      ).toBe('0');
+      expect(
+        (
+          await f.pool.query(
+            'SELECT count(*)::int AS n FROM click_buckets_daily WHERE link_id=$1',
+            [f.link],
+          )
+        ).rows[0].n,
+      ).toBe(0);
+    });
+    it('lets an already-started delete win over a delayed click without recreating aggregates', async () => {
+      const f = await fixture();
+      const client = await f.pool.connect();
+      let transaction = false;
+      try {
+        await client.query('BEGIN');
+        transaction = true;
+        await client.query('DELETE FROM links WHERE id=$1', [f.link]);
+        const event = message(f.link);
+        const result = f.aggregator.aggregate([event]);
+        await client.query('COMMIT');
+        transaction = false;
+        expect(await result).toEqual({ accepted: 0, duplicates: 0, orphaned: 1 });
+        expect(
+          (
+            await f.pool.query(
+              'SELECT count(*)::int AS n FROM click_buckets_daily WHERE link_id=$1',
+              [f.link],
+            )
+          ).rows[0].n,
+        ).toBe(0);
+        expect(
+          (
+            await f.pool.query('SELECT event_id FROM click_event_dedup WHERE event_id=$1', [
+              event.eventId,
+            ])
+          ).rows,
+        ).toHaveLength(1);
+      } finally {
+        if (transaction) await client.query('ROLLBACK');
+        client.release();
+      }
+    });
+    it('enforces retention cutoffs while preserving all-time totals and slug tombstones', async () => {
+      const f = await fixture(),
+        now = new Date('2026-02-10T12:00:00Z');
+      const old = { ...message(f.link), day: '2026-01-10' },
+        boundary = { ...message(f.link), day: '2026-01-11' };
+      await f.aggregator.aggregate([old, boundary]);
+      await f.pool.query('UPDATE click_event_dedup SET created_at=$2 WHERE event_id=$1', [
+        old.eventId,
+        new Date('2026-02-03T11:59:59Z'),
+      ]);
+      await f.pool.query('UPDATE click_event_dedup SET created_at=$2 WHERE event_id=$1', [
+        boundary.eventId,
+        new Date('2026-02-03T12:00:00Z'),
+      ]);
+      for (const [key, expiry] of [
+        ['expired', '2026-02-10T12:00:00Z'],
+        ['future', '2026-02-10T12:00:01Z'],
+      ])
+        await f.pool.query(
+          "INSERT INTO idempotency_records (principal,key,request_hash,state,created_at,expires_at) VALUES ('user:fixture',$1,'hash','completed',$2,$3)",
+          [key, now, expiry],
+        );
+      const result = await new AnalyticsMaintenance(f.pool).run(now);
+      expect(result).toMatchObject({ daily: 3, dedup: 1, idempotency: 1, reservations: '2' });
+      for (const table of [
+        'click_buckets_daily',
+        'referrer_buckets_daily',
+        'country_buckets_daily',
+      ])
+        expect(
+          (await f.pool.query(`SELECT day::text FROM ${table} WHERE link_id=$1`, [f.link])).rows,
+        ).toEqual([{ day: '2026-01-11' }]);
+      for (const table of ['referrer_totals', 'country_totals'])
+        expect(
+          (await f.pool.query(`SELECT count::text FROM ${table} WHERE link_id=$1`, [f.link]))
+            .rows[0].count,
+        ).toBe('2');
+      expect(
+        (await f.pool.query('SELECT click_count::text FROM links WHERE id=$1', [f.link])).rows[0]
+          .click_count,
+      ).toBe('2');
+      expect((await f.pool.query('SELECT event_id FROM click_event_dedup')).rows).toEqual([
+        { event_id: boundary.eventId },
+      ]);
+      expect(
+        (await f.pool.query("SELECT key FROM idempotency_records WHERE principal='user:fixture'"))
+          .rows,
+      ).toEqual([{ key: 'future' }]);
+      expect(
+        (await f.pool.query('SELECT count(*)::int AS n FROM slug_reservations')).rows[0].n,
+      ).toBe(2);
+    });
+  });
+}
