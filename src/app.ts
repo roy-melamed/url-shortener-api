@@ -40,6 +40,8 @@ import { BearerAuthentication } from './auth/bearer-auth.ts';
 import { registerApiKeyRoutes } from './auth/api-key-routes.ts';
 import type { LinkCreation } from './links/create.ts';
 import { registerLinkCreation } from './links/routes.ts';
+import type { QrService } from './qr/service.ts';
+import { registerQrRoutes } from './qr/routes.ts';
 import type { InProcessRequestLimiter } from './platform/request-limiter.ts';
 import { processRequestLimiter } from './platform/process-request-limiter.ts';
 import {
@@ -58,6 +60,7 @@ export interface BuildAppOptions {
   /** Explicit shared URL-9 verifier/store injection; no secret discovery. */
   bearerAuth?: { authentication: BearerAuthentication; apiKeys: ApiKeys };
   links?: LinkCreation;
+  qr?: QrService;
   /** Explicit process-owned shared override for tests/custom composition. */
   requestLimiter?: InProcessRequestLimiter;
 }
@@ -128,10 +131,12 @@ export function buildApp({
   accounts,
   bearerAuth,
   links,
+  qr,
   requestLimiter = processRequestLimiter,
 }: BuildAppOptions): FastifyInstance {
   if (links && !bearerAuth)
     throw new Error('Link creation requires trusted bearer authentication.');
+  if (qr && !bearerAuth) throw new Error('QR downloads require trusted bearer authentication.');
   // Typed as FastifyBaseLogger so the instance keeps Fastify's default logger
   // generic (the pino AppLogger is structurally assignable to it).
   const baseLogger: FastifyBaseLogger = logger ?? createLogger(config);
@@ -261,6 +266,7 @@ export function buildApp({
   if (bearerAuth) registerApiKeyRoutes(app, bearerAuth.authentication, bearerAuth.apiKeys);
   if (links && bearerAuth)
     registerLinkCreation(app, links, bearerAuth.authentication, requestLimiter);
+  if (qr && bearerAuth) registerQrRoutes(app, qr, bearerAuth.authentication, requestLimiter);
 
   return app;
 }
