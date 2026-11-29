@@ -54,6 +54,7 @@ export function buildPoolConfig(config: AppConfig): PoolConfig {
   return {
     connectionString: url,
     max: poolMax,
+    connectionTimeoutMillis: 1000,
     statement_timeout: statementTimeoutMs,
     idleTimeoutMillis: idleTimeoutMs,
     ssl: sslFromSslMode(sslMode),

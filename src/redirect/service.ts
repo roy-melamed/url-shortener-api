@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { isIP } from 'node:net';
 import { AppError } from '../platform/errors.ts';
 import { ulid } from '../platform/ulid.ts';
 
@@ -34,7 +35,6 @@ type Positive = {
 };
 type Negative = { kind: 'negative'; until: number };
 type Entry = Positive | Negative;
-type Flight = { next: number; observed: number; count: number };
 
 export class PostgresRedirectStore implements RedirectStore {
   private readonly pool: Pick<Pool, 'query'>;
@@ -60,7 +60,7 @@ const missing = () => new AppError(404, 'NOT_FOUND', 'Link not found.');
 
 export class RedirectService {
   private readonly cache = new Map<string, Entry>();
-  private readonly flights = new Map<string, Flight>();
+  private readonly flights = new Set<string>();
   private readonly store: RedirectStore;
   private readonly monotonic: () => number;
   private readonly wall: () => number;
@@ -88,6 +88,13 @@ export class RedirectService {
     this.cache.set(slug, value);
     if (this.cache.size > 1000) this.cache.delete(this.cache.keys().next().value!);
   }
+  private reportEmissionFailure() {
+    try {
+      this.onEmissionFailure();
+    } catch {
+      // Diagnostics must not change redirect behavior or reject detached work.
+    }
+  }
   private emit(linkId: string, ip: string, referrer: string | undefined, now: number) {
     let countryCode = 'ZZ',
       referrerHost = '(direct)';
@@ -100,14 +107,25 @@ export class RedirectService {
     try {
       if (referrer && referrer.length <= 2048) {
         const url = new URL(referrer);
-        if (['http:', 'https:'].includes(url.protocol) && url.hostname)
-          referrerHost = url.hostname.toLowerCase().replace(/^www\./, '');
+        const host = url.hostname
+          .toLowerCase()
+          .replace(/^www\./, '')
+          .replace(/\.$/, '');
+        const literal = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+        const labels = host.split('.');
+        if (
+          ['http:', 'https:'].includes(url.protocol) &&
+          !isIP(literal) &&
+          host.length <= 253 &&
+          labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+        )
+          referrerHost = host;
       }
     } catch {
       /* Invalid referrer is direct. */
     }
     if (!this.producer || this.pending >= 128) {
-      this.onEmissionFailure();
+      this.reportEmissionFailure();
       return;
     }
     const message: ClickMessage = {
@@ -120,7 +138,7 @@ export class RedirectService {
     this.pending++;
     void Promise.resolve()
       .then(() => this.producer!.enqueue(message))
-      .catch(() => this.onEmissionFailure())
+      .catch(() => this.reportEmissionFailure())
       .finally(() => {
         this.pending--;
       });
@@ -139,25 +157,31 @@ export class RedirectService {
       this.cache.set(slug, cached);
     }
     if (cached?.kind === 'negative') throw missing();
-    let flight = this.flights.get(slug);
-    if (!flight) {
-      if (this.flights.size >= 1000) throw unavailable();
-      flight = { next: 0, observed: 0, count: 0 };
-      this.flights.set(slug, flight);
-    }
-    const current = flight,
-      sequence = ++current.next;
-    current.count++;
+    // At most one authority read per slug: request arrival order cannot prove
+    // snapshot order. Competing requests fail closed instead of using stale data.
+    // Keep the slot until the actual underlying work settles, even on timeout.
+    if (this.flights.has(slug) || this.flights.size >= 64) throw unavailable();
+    this.flights.add(slug);
+    let workDone = false,
+      responseDone = false;
+    const release = () => {
+      if (workDone && responseDone) this.flights.delete(slug);
+    };
+    const work = Promise.resolve()
+      .then(() => this.store.lookup(slug, cached?.kind === 'positive' ? cached : null))
+      .finally(() => {
+        workDone = true;
+        release();
+      });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const row = await Promise.race([
-        this.store.lookup(slug, cached?.kind === 'positive' ? cached : null),
+        work,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(unavailable()), 1000);
         }),
       ]);
-      if (sequence < current.observed) throw unavailable();
-      current.observed = sequence;
+      if (this.monotonic() - started >= 1000) throw unavailable();
       if (!row) {
         this.put(slug, { kind: 'negative', until: started + 30_000 });
         throw missing();
@@ -203,8 +227,8 @@ export class RedirectService {
       throw unavailable();
     } finally {
       if (timer) clearTimeout(timer);
-      current.count--;
-      if (current.count === 0) this.flights.delete(slug);
+      responseDone = true;
+      release();
     }
   }
 }

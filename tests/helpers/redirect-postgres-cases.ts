@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import { Pool } from 'pg';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app.ts';
@@ -19,6 +19,48 @@ export function registerRedirectPostgresCases(getPool: () => Pool): void {
     afterEach(async () => {
       await Promise.all(apps.splice(0).map((app) => app.close()));
     });
+    it('bounds real saturated pool checkout and drains waiters without admitting stale responses', async () => {
+      const base = getPool();
+      const url = new URL(process.env.TEST_ACCOUNT_DATABASE_URL!);
+      const schema = (await base.query('SELECT current_schema() AS schema')).rows[0]
+        .schema as string;
+      if (
+        url.hostname !== '127.0.0.1' ||
+        url.pathname !== '/account_auth_test' ||
+        !/^account_fixture_[0-9a-f]+$/.test(schema)
+      )
+        throw new Error('Dedicated fixture required');
+      url.searchParams.set('options', `-c search_path=${schema},public`);
+      const pool = new Pool({
+        connectionString: url.toString(),
+        max: 1,
+        connectionTimeoutMillis: 250,
+        statement_timeout: 1000,
+      });
+      const client = await pool.connect();
+      const enqueue = {
+        enqueue: async (_message: ClickMessage) => {
+          throw new Error('unexpected');
+        },
+      };
+      try {
+        const service = new RedirectService({
+          store: new PostgresRedirectStore(pool),
+          producer: enqueue,
+        });
+        await expect(service.resolve('Missing', '192.0.2.1')).rejects.toMatchObject({
+          statusCode: 503,
+        });
+        expect(pool.waitingCount).toBe(0);
+        client.release();
+        await expect(service.resolve('Missing', '192.0.2.1')).rejects.toMatchObject({
+          statusCode: 404,
+        });
+      } finally {
+        if (pool.idleCount === 0 && pool.totalCount > 0) client.release();
+        await pool.end();
+      }
+    }, 10_000);
     it('tracks committed management state across instances, expiry and cache boundaries without leaking privacy data', async () => {
       const pool = getPool(),
         user = randomUUID();
@@ -142,10 +184,11 @@ export function registerRedirectPostgresCases(getPool: () => Pool): void {
       const oldRead = request(delayedApp);
       await snapshot;
       expect((await toggle(true)).statusCode).toBe(204);
-      expect((await request(delayedApp)).statusCode).toBe(404);
+      expect((await request(delayedApp)).statusCode).toBe(503);
       expect((await request(b)).statusCode).toBe(404);
       release();
-      expect((await oldRead).statusCode).toBe(503);
+      expect((await oldRead).statusCode).toBe(302);
+      expect((await request(delayedApp)).statusCode).toBe(404);
       expect((await toggle(false)).statusCode).toBe(204);
       expect((await request(delayedApp)).statusCode).toBe(302);
       expect((await toggle(true)).statusCode).toBe(204);
