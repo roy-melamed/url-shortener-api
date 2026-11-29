@@ -40,6 +40,8 @@ import { BearerAuthentication } from './auth/bearer-auth.ts';
 import { registerApiKeyRoutes } from './auth/api-key-routes.ts';
 import type { LinkCreation } from './links/create.ts';
 import { registerLinkCreation } from './links/routes.ts';
+import type { LinkManagement } from './management/service.ts';
+import { registerLinkManagement } from './management/routes.ts';
 import type { QrService } from './qr/service.ts';
 import { registerQrRoutes } from './qr/routes.ts';
 import type { InProcessRequestLimiter } from './platform/request-limiter.ts';
@@ -60,6 +62,7 @@ export interface BuildAppOptions {
   /** Explicit shared URL-9 verifier/store injection; no secret discovery. */
   bearerAuth?: { authentication: BearerAuthentication; apiKeys: ApiKeys };
   links?: LinkCreation;
+  management?: LinkManagement;
   qr?: QrService;
   /** Explicit process-owned shared override for tests/custom composition. */
   requestLimiter?: InProcessRequestLimiter;
@@ -131,11 +134,14 @@ export function buildApp({
   accounts,
   bearerAuth,
   links,
+  management,
   qr,
   requestLimiter = processRequestLimiter,
 }: BuildAppOptions): FastifyInstance {
   if (links && !bearerAuth)
     throw new Error('Link creation requires trusted bearer authentication.');
+  if (management && !bearerAuth)
+    throw new Error('Link management requires trusted bearer authentication.');
   if (qr && !bearerAuth) throw new Error('QR downloads require trusted bearer authentication.');
   // Typed as FastifyBaseLogger so the instance keeps Fastify's default logger
   // generic (the pino AppLogger is structurally assignable to it).
@@ -266,6 +272,8 @@ export function buildApp({
   if (bearerAuth) registerApiKeyRoutes(app, bearerAuth.authentication, bearerAuth.apiKeys);
   if (links && bearerAuth)
     registerLinkCreation(app, links, bearerAuth.authentication, requestLimiter);
+  if (management && bearerAuth)
+    registerLinkManagement(app, management, bearerAuth.authentication, requestLimiter);
   if (qr && bearerAuth) registerQrRoutes(app, qr, bearerAuth.authentication, requestLimiter);
 
   return app;
