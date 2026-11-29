@@ -3,8 +3,15 @@ import { Pool } from 'pg';
 import { runner } from 'node-pg-migrate';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ClickAggregator } from '../../src/analytics/aggregate.ts';
-import { createFixtureMaintenance } from '../../src/analytics/local-maintenance-fixture.ts';
-import type { LocalMaintenanceJob, MaintenanceResult } from '../../src/analytics/maintenance.ts';
+import {
+  createFixtureMaintenance,
+  type DisposableMaintenanceTarget,
+} from '../../src/analytics/local-maintenance-fixture.ts';
+import {
+  AnalyticsMaintenance,
+  type LocalMaintenanceJob,
+  type MaintenanceResult,
+} from '../../src/analytics/maintenance.ts';
 import { ulid } from '../../src/platform/ulid.ts';
 
 const suite = process.env.TEST_SCHEDULE_PG_ID ? describe : describe.skip;
@@ -14,6 +21,7 @@ suite('guarded scheduled maintenance against disposable PostgreSQL', () => {
   let admin: Pool;
   let pool: Pool;
   let fixture: NonNullable<ReturnType<typeof createFixtureMaintenance>>;
+  let target: DisposableMaintenanceTarget;
   let schemaReady = false;
   let now = new Date('2026-03-08T02:59:00Z');
   let scheduled: (() => void) | undefined;
@@ -21,7 +29,7 @@ suite('guarded scheduled maintenance against disposable PostgreSQL', () => {
   let notify: (() => void) | undefined;
   const failures: unknown[] = [];
   beforeAll(async () => {
-    const target = {
+    target = {
       containerId: process.env.TEST_SCHEDULE_PG_ID!,
       owner: process.env.TEST_SCHEDULE_PG_OWNER!,
       databaseUrl: process.env.TEST_ACCOUNT_DATABASE_URL!,
@@ -204,6 +212,23 @@ suite('guarded scheduled maintenance against disposable PostgreSQL', () => {
     expect((await pool.query('SELECT count(*)::int AS n FROM slug_reservations')).rows).toEqual([
       { n: 2 },
     ]);
+    const repeated: unknown[] = [];
+    const restarted = createFixtureMaintenance({
+      enabled: true,
+      target,
+      clock: () => now,
+      report: (job, result) => repeated.push([job, result]),
+      onError: () => {},
+    })!;
+    try {
+      await restarted.scheduler.tick();
+      expect(repeated).toEqual([]);
+      expect(
+        (await pool.query('SELECT count(*)::int AS n FROM local_maintenance_completion')).rows,
+      ).toEqual([{ n: 4 }]);
+    } finally {
+      await restarted.close();
+    }
     // A second local instance holding the database-wide job lock prevents
     // overlap, exposes the failure, and permits safe retry after release.
     const held = await pool.connect();
@@ -220,10 +245,93 @@ suite('guarded scheduled maintenance against disposable PostgreSQL', () => {
       await held.query('ROLLBACK');
       held.release();
     }
+    // Ordinary disposable-DB failure after the daily claim has been inserted:
+    // the transaction must roll the claim back, allowing only that job to retry.
+    await pool.query(`CREATE FUNCTION "${schema}".fixture_reject_delete() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic maintenance failure'; END $$`);
+    await pool.query(
+      'CREATE TRIGGER fixture_reject_delete BEFORE DELETE ON idempotency_records FOR EACH ROW EXECUTE FUNCTION fixture_reject_delete()',
+    );
+    try {
+      await expect(fixture.scheduler.tick()).rejects.toThrow('Scheduled maintenance failed.');
+      expect(
+        (
+          await pool.query(
+            "SELECT job FROM local_maintenance_completion WHERE day='2026-03-09' ORDER BY job",
+          )
+        ).rows,
+      ).toEqual([{ job: 'aggregate-purge' }, { job: 'dedup-gc' }, { job: 'tombstone-audit' }]);
+    } finally {
+      await pool.query('DROP TRIGGER fixture_reject_delete ON idempotency_records');
+      await pool.query(`DROP FUNCTION "${schema}".fixture_reject_delete()`);
+    }
     await fixture.scheduler.tick();
     expect(reports).toHaveLength(8);
     expect(
       (await pool.query('SELECT click_count::text FROM links WHERE id=$1', [link])).rows,
     ).toEqual([{ click_count: '2' }]);
+  }, 30_000);
+  it('rejects missing and incomplete fixture schemas without touching a separate control schema', async () => {
+    const partial = `account_fixture_${randomUUID().replaceAll('-', '')}`;
+    const absent = `account_fixture_${randomUUID().replaceAll('-', '')}`;
+    const control = `account_fixture_${randomUUID().replaceAll('-', '')}`;
+    await admin.query(`CREATE SCHEMA "${partial}"`);
+    await admin.query(`CREATE SCHEMA "${control}"`);
+    await admin.query(`CREATE TABLE "${control}".click_buckets_daily (sentinel text NOT NULL)`);
+    await admin.query(`INSERT INTO "${control}".click_buckets_daily VALUES ('retained')`);
+    await admin.query(
+      `CREATE TABLE "${control}".idempotency_records (sentinel text NOT NULL, expires_at timestamptz NOT NULL)`,
+    );
+    await admin.query(
+      `INSERT INTO "${control}".idempotency_records VALUES ('retained', '2020-01-01T00:00:00Z')`,
+    );
+    try {
+      const fallback = new Pool({
+        connectionString: target.databaseUrl,
+        max: 1,
+        options: `-c search_path=${partial},${control} -c TimeZone=UTC`,
+      });
+      try {
+        await expect(
+          new AnalyticsMaintenance(fallback, partial).runJob(
+            'idempotency-gc',
+            new Date('2026-03-08T04:00:00Z'),
+          ),
+        ).rejects.toThrow('Incomplete maintenance fixture schema.');
+      } finally {
+        await fallback.end();
+      }
+      expect(
+        (await admin.query(`SELECT sentinel FROM "${control}".idempotency_records`)).rows,
+      ).toEqual([{ sentinel: 'retained' }]);
+      for (const candidate of [partial, absent]) {
+        const scheduled = createFixtureMaintenance({
+          enabled: true,
+          target: { ...target, schema: candidate },
+          clock: () => new Date('2026-03-08T04:00:00Z'),
+          report: () => {},
+          onError: () => {},
+        })!;
+        try {
+          await expect(scheduled.scheduler.tick()).rejects.toThrow('Scheduled maintenance failed.');
+        } finally {
+          await scheduled.close();
+        }
+        expect(
+          (await admin.query(`SELECT sentinel FROM "${control}".click_buckets_daily`)).rows,
+        ).toEqual([{ sentinel: 'retained' }]);
+      }
+      expect(
+        (
+          await admin.query(
+            'SELECT count(*)::int AS n FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2',
+            [partial, 'local_maintenance_completion'],
+          )
+        ).rows,
+      ).toEqual([{ n: 0 }]);
+    } finally {
+      await admin.query(`DROP SCHEMA "${partial}" CASCADE`);
+      await admin.query(`DROP SCHEMA "${control}" CASCADE`);
+    }
   }, 30_000);
 });

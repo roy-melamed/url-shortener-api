@@ -73,7 +73,8 @@ export function createFixtureMaintenance(options: {
   verify(target);
   const pool = new Pool({
     connectionString: target.databaseUrl,
-    options: `-c search_path=${target.schema},public -c TimeZone=UTC`,
+    options: `-c search_path=${target.schema} -c TimeZone=UTC`,
+    ssl: false,
     max: 1,
     connectionTimeoutMillis: 1000,
   });
@@ -84,7 +85,7 @@ export function createFixtureMaintenance(options: {
     },
   } as Pick<Pool, 'connect'>;
   const scheduler = new LocalMaintenanceScheduler({
-    maintenance: new AnalyticsMaintenance(guarded),
+    maintenance: new AnalyticsMaintenance(guarded, target.schema),
     clock: options.clock,
     timers: options.timers,
     report: options.report,

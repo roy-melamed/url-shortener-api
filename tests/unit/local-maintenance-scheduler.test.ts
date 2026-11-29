@@ -116,4 +116,55 @@ describe('opt-in local maintenance scheduling', () => {
     expect(onError.mock.calls[0]![0]).toBeInstanceOf(AggregateError);
     scheduler.stop();
   });
+  it('fences stale timer callbacks and draining jobs across stop and restart', async () => {
+    let held!: (value: number) => void;
+    const runJob = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<number>((resolve) => {
+            held = resolve;
+          }),
+      )
+      .mockResolvedValue(0);
+    let next = 0;
+    const callbacks = new Map<number, () => void>();
+    const all: Array<() => void> = [];
+    const report = vi.fn();
+    const scheduler = new LocalMaintenanceScheduler({
+      maintenance: { runJob },
+      clock: () => new Date('2026-03-08T03:00:00Z'),
+      report,
+      onError: () => {},
+      timers: {
+        set: (fn) => {
+          const id = ++next;
+          callbacks.set(id, fn);
+          all.push(fn);
+          return id;
+        },
+        clear: (id) => {
+          callbacks.delete(id as number);
+        },
+      },
+    });
+    scheduler.start(true);
+    const first = callbacks.get(1)!;
+    callbacks.delete(1);
+    first();
+    expect(runJob).toHaveBeenCalledTimes(1);
+    scheduler.stop();
+    scheduler.start(true);
+    expect(callbacks.size).toBe(1);
+    held(0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(runJob).toHaveBeenCalledTimes(1);
+    expect(report).not.toHaveBeenCalled();
+    expect(callbacks.size).toBe(1);
+    scheduler.stop();
+    expect(callbacks.size).toBe(0);
+    for (const stale of all) stale();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(runJob).toHaveBeenCalledTimes(1);
+  });
 });

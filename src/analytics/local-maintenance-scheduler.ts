@@ -24,6 +24,7 @@ export class LocalMaintenanceScheduler {
   private readonly last = new Map<LocalMaintenanceJob, string>();
   private busy = false;
   private running = false;
+  private generation = 0;
   private timer?: unknown;
   private readonly timers: MaintenanceTimers;
   constructor(options: {
@@ -43,6 +44,9 @@ export class LocalMaintenanceScheduler {
     };
   }
   async tick(): Promise<void> {
+    return this.dispatch();
+  }
+  private async dispatch(generation?: number): Promise<void> {
     if (this.busy) throw new Error('Maintenance already running.');
     const now = this.clock();
     if (!(now instanceof Date) || !Number.isFinite(now.getTime()))
@@ -53,13 +57,16 @@ export class LocalMaintenanceScheduler {
     const errors: unknown[] = [];
     try {
       for (const job of LOCAL_MAINTENANCE_JOBS) {
+        if (generation !== undefined && (!this.running || generation !== this.generation)) return;
         if (hour < (job === 'tombstone-audit' ? 4 : 3) || (this.last.get(job) ?? '') >= day)
           continue;
         try {
           const result = await this.maintenance.runJob(job, new Date(now.getTime()));
           this.last.set(job, day);
-          this.report(job, result);
+          if (generation !== undefined && (!this.running || generation !== this.generation)) return;
+          if (result !== null) this.report(job, result);
         } catch (error) {
+          if (generation !== undefined && (!this.running || generation !== this.generation)) return;
           errors.push(error);
         }
       }
@@ -72,11 +79,11 @@ export class LocalMaintenanceScheduler {
     if (enabled !== true) return false;
     if (this.running) throw new Error('Maintenance already started.');
     this.running = true;
-    this.arm();
+    this.arm(++this.generation);
     return true;
   }
-  private arm(): void {
-    if (!this.running) return;
+  private arm(generation: number): void {
+    if (!this.running || generation !== this.generation) return;
     const time = this.clock().getTime();
     if (!Number.isFinite(time)) {
       this.running = false;
@@ -85,15 +92,20 @@ export class LocalMaintenanceScheduler {
     }
     this.timer = this.timers.set(
       () => {
-        void this.tick()
-          .catch((error: unknown) => this.onError(error))
-          .finally(() => this.arm());
+        if (!this.running || generation !== this.generation) return;
+        this.timer = undefined;
+        void this.dispatch(generation)
+          .catch((error: unknown) => {
+            if (this.running && generation === this.generation) this.onError(error);
+          })
+          .finally(() => this.arm(generation));
       },
       60_000 - (time % 60_000),
     );
   }
   stop(): void {
     this.running = false;
+    this.generation++;
     if (this.timer !== undefined) this.timers.clear(this.timer);
     this.timer = undefined;
   }
