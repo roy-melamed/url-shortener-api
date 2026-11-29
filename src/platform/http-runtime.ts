@@ -7,6 +7,7 @@ import { PostgresApiKeyStore } from '../auth/postgres-api-key-store.ts';
 import { LinkCreation } from '../links/create.ts';
 import { PostgresLinkCreationStore } from '../links/postgres-create-store.ts';
 import { LinkManagement } from '../management/service.ts';
+import { PostgresRedirectStore, RedirectService } from '../redirect/service.ts';
 import { PostgresQrLinkStore, QrService } from '../qr/service.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { createPool } from './db.ts';
@@ -67,6 +68,10 @@ export function buildRuntimeApp(environment: NodeJS.ProcessEnv = process.env) {
     bearerAuth: { authentication, apiKeys },
     links,
     management: new LinkManagement(pool, origin),
+    redirect: new RedirectService({
+      store: new PostgresRedirectStore(pool),
+      onEmissionFailure: () => app.log.warn('Redirect click emission unavailable.'),
+    }),
     qr: new QrService(new PostgresQrLinkStore(pool), origin),
     requestLimiter: processRequestLimiter,
   });
