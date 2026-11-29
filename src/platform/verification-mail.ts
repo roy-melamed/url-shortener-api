@@ -12,6 +12,47 @@ export interface VerificationEmail {
 export interface MailTransport {
   sendMail(message: VerificationEmail): Promise<unknown>;
 }
+/** An injected transport must stop its own work and release resources on abort. */
+export interface AbortableMailTransport {
+  sendMail(message: VerificationEmail, signal: AbortSignal): Promise<unknown>;
+}
+
+/** Bound the transaction's wait even if an injected transport fails to settle.
+ * Abort is cooperative: an adapter must honor the signal and close its own resources.
+ * A message already accepted by a remote provider cannot be recalled.
+ */
+export function boundedMailTransport(
+  transport: AbortableMailTransport,
+  timeoutMs: number,
+): MailTransport {
+  if (
+    !transport ||
+    typeof transport.sendMail !== 'function' ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs <= 0 ||
+    timeoutMs > 5_000
+  )
+    throw new Error('Invalid verification mail configuration.');
+  return {
+    async sendMail(message) {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => transport.sendMail(message, controller.signal)),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              reject(new Error('Verification delivery timed out.'));
+            }, timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    },
+  };
+}
 const loopbackHost = (host: string) =>
   host === 'localhost' || (isIP(host) === 4 && host.split('.')[0] === '127');
 /** Inject an already-approved mail transport. No provider discovery or credential loading. */

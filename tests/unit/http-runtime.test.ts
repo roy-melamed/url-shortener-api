@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildRuntimeApp } from '../../src/platform/http-runtime.ts';
 import { JoseAccessTokenVerifier } from '../../src/auth/crypto.ts';
+import { boundedMailTransport } from '../../src/platform/verification-mail.ts';
 import {
   runtimeFixtureEnvironment,
   runtimeFixtureTokens,
@@ -12,6 +13,117 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 describe('production HTTP runtime composition', () => {
+  it('bounds nonsettling injected mail and clears timers on timeout and success', async () => {
+    const message = {
+      from: 'test@example.invalid',
+      to: 'user@example.invalid',
+      subject: 'test',
+      text: 'test',
+    };
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const stuck = boundedMailTransport(
+        {
+          sendMail: async (_message, supplied) => {
+            signal = supplied;
+            return new Promise(() => {});
+          },
+        },
+        20,
+      );
+      const pending = stuck.sendMail(message);
+      const rejected = expect(pending).rejects.toThrow('Verification delivery timed out.');
+      await vi.advanceTimersByTimeAsync(20);
+      await rejected;
+      expect(signal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      const successful = boundedMailTransport({ sendMail: async () => undefined }, 20);
+      await successful.sendMail(message);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('requires consistent explicitly supplied account dependencies before database access', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const other = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const undersized = generateKeyPairSync('rsa', { modulusLength: 1024 });
+    const env = runtimeFixtureEnvironment({
+      JWT_PUBLIC_KEY_PEM: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    });
+    const options = {
+      privateKeyPem: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      mailTransport: { sendMail: async () => undefined },
+      mailTimeoutMs: 1000,
+      mailFrom: 'test@example.invalid',
+      verificationEndpoint: 'https://short.example.invalid/v1/auth/emails/verify',
+      emailTokenTtlMs: 60_000,
+      refreshTokenTtlMs: 120_000,
+    };
+    const connect = vi.spyOn(Pool.prototype, 'connect');
+    for (const bad of [
+      {
+        ...options,
+        privateKeyPem: other.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      },
+      { ...options, privateKeyPem: 'broken-secret' },
+      { ...options, mailFrom: '' },
+      { ...options, verificationEndpoint: 'https://other.invalid/v1/auth/emails/verify' },
+      { ...options, emailTokenTtlMs: 0 },
+      { ...options, mailTransport: {} },
+      { ...options, mailTimeoutMs: 0 },
+      { ...options, mailTimeoutMs: 5001 },
+    ]) {
+      expect(() => buildRuntimeApp(env, undefined, bad as typeof options)).toThrow(
+        'Invalid explicit password-account configuration.',
+      );
+    }
+    expect(connect).not.toHaveBeenCalled();
+    const undersizedEnv = runtimeFixtureEnvironment({
+      JWT_PUBLIC_KEY_PEM: undersized.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    });
+    expect(() =>
+      buildRuntimeApp(undersizedEnv, undefined, {
+        ...options,
+        privateKeyPem: undersized.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      }),
+    ).toThrow('Invalid explicit password-account configuration.');
+    const routes = [
+      'POST /v1/users',
+      'POST /v1/auth/sessions',
+      'POST /v1/auth/tokens/refresh',
+      'POST /v1/auth/emails/verify',
+      'DELETE /v1/me',
+    ];
+    const disabledRoutes: string[] = [];
+    const enabledRoutes: string[] = [];
+    const observe = (target: string[]) => (app: import('fastify').FastifyInstance) => {
+      app.addHook('onRoute', (route) => {
+        for (const method of Array.isArray(route.method) ? route.method : [route.method])
+          target.push(`${method} ${route.url}`);
+      });
+    };
+    const disabled = buildRuntimeApp(env, observe(disabledRoutes));
+    expect(
+      (
+        await disabled.app.inject({
+          method: 'POST',
+          url: '/v1/users',
+          payload: { email: 'test@example.invalid', password: 'fixture-password' },
+        })
+      ).statusCode,
+    ).toBe(404);
+    for (const route of routes) expect(disabledRoutes).not.toContain(route);
+    await disabled.app.close();
+    const enabled = buildRuntimeApp(env, observe(enabledRoutes), options);
+    expect(
+      (await enabled.app.inject({ method: 'POST', url: '/v1/users', payload: {} })).statusCode,
+    ).toBe(400);
+    for (const route of routes) expect(enabledRoutes).toContain(route);
+    expect(connect).not.toHaveBeenCalled();
+    await enabled.app.close();
+  });
   it('registers real routes with lazy real persistence, no anonymous DB access, and owned pool shutdown', async () => {
     const query = vi.spyOn(Pool.prototype, 'query'),
       connect = vi.spyOn(Pool.prototype, 'connect'),
