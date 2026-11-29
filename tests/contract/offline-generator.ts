@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifySchema, type HTTPMethods } from 'fastify';
 import swagger from '@fastify/swagger';
 import SwaggerParser from '@apidevtools/swagger-parser';
+import { generateKeyPairSync } from 'node:crypto';
 import { buildRuntimeApp } from '../../src/platform/http-runtime.ts';
 import { runtimeFixtureEnvironment } from '../helpers/http-runtime-environment.ts';
 
@@ -19,7 +20,10 @@ export function canonical(value: unknown): unknown {
 }
 
 /** Capture the real runtime's inert `x-contract` route-schema extensions. */
-export async function generateRuntimeOpenApi(mutate?: (route: Captured) => void) {
+export async function generateRuntimeOpenApi(
+  mutate?: (route: Captured) => void,
+  profile: 'default' | 'accounts' = 'default',
+) {
   const routes: Captured[] = [];
   const missing: string[] = [];
   const instrument = (app: FastifyInstance) => {
@@ -39,7 +43,31 @@ export async function generateRuntimeOpenApi(mutate?: (route: Captured) => void)
       }
     });
   };
-  const { app } = buildRuntimeApp(runtimeFixtureEnvironment(), instrument);
+  const keys =
+    profile === 'accounts' ? generateKeyPairSync('rsa', { modulusLength: 2048 }) : undefined;
+  const environment = runtimeFixtureEnvironment(
+    keys
+      ? {
+          JWT_PUBLIC_KEY_PEM: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+        }
+      : {},
+  );
+  const accountOptions = keys
+    ? {
+        privateKeyPem: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+        mailFrom: 'fixture@example.invalid',
+        verificationEndpoint: 'https://short.example.invalid/v1/auth/emails/verify',
+        mailTimeoutMs: 1000,
+        mailTransport: {
+          sendMail: async () => {
+            throw new Error('Offline generator cannot send mail.');
+          },
+        },
+        emailTokenTtlMs: 60_000,
+        refreshTokenTtlMs: 120_000,
+      }
+    : undefined;
+  const { app } = buildRuntimeApp(environment, instrument, accountOptions);
   try {
     await app.ready();
     if (missing.length)
@@ -52,7 +80,13 @@ export async function generateRuntimeOpenApi(mutate?: (route: Captured) => void)
     exposeHeadRoutes: true,
     openapi: {
       openapi: '3.0.3',
-      info: { title: 'URL Shortener API', version: '1.0.0' },
+      info: {
+        title:
+          profile === 'accounts'
+            ? 'URL Shortener API — account-enabled profile'
+            : 'URL Shortener API',
+        version: '1.0.0',
+      },
       components: {
         securitySchemes: {
           jwtBearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },

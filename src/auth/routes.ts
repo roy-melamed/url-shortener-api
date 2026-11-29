@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { PasswordAccounts } from './accounts.ts';
 import { AppError } from '../platform/errors.ts';
+import { contractSchema, routeSchemas } from '../contracts/route-schemas.ts';
 
 /** Optional dependency injection is explicit: never invent signing/mail secrets. */
 export function registerPasswordAccountRoutes(
@@ -29,24 +30,40 @@ export function registerPasswordAccountRoutes(
       reply.header('Pragma', 'no-cache');
     }
   });
-  app.post('/v1/users', { schema: { body: credentials } }, async (request, reply) => {
-    return reply.code(201).send(await accounts.register(request.body));
-  });
-  app.post('/v1/auth/sessions', { schema: { body: credentials } }, (request) =>
-    accounts.login(request.body),
+  app.post(
+    '/v1/users',
+    { schema: { body: credentials, ...contractSchema(routeSchemas.accountRegister) } },
+    async (request, reply) => {
+      return reply.code(201).send(await accounts.register(request.body));
+    },
   );
-  app.post('/v1/auth/tokens/refresh', { schema: { body: tokenBody } }, (request) =>
-    accounts.refresh((request.body as { token: string }).token),
+  app.post(
+    '/v1/auth/sessions',
+    { schema: { body: credentials, ...contractSchema(routeSchemas.accountLogin) } },
+    (request) => accounts.login(request.body),
   );
-  app.post('/v1/auth/emails/verify', { schema: { body: tokenBody } }, async (request, reply) => {
-    await accounts.verifyEmail((request.body as { token: string }).token);
-    return reply.code(204).send();
-  });
-  app.delete('/v1/me', async (request, reply) => {
-    const header = request.headers.authorization;
-    if (!header?.startsWith('Bearer ') || header.length > 8200)
-      throw new AppError(401, 'UNAUTHENTICATED', 'Invalid session.');
-    await accounts.deleteMe(header.slice(7));
-    return reply.code(204).send();
-  });
+  app.post(
+    '/v1/auth/tokens/refresh',
+    { schema: { body: tokenBody, ...contractSchema(routeSchemas.accountRefresh) } },
+    (request) => accounts.refresh((request.body as { token: string }).token),
+  );
+  app.post(
+    '/v1/auth/emails/verify',
+    { schema: { body: tokenBody, ...contractSchema(routeSchemas.accountVerify) } },
+    async (request, reply) => {
+      await accounts.verifyEmail((request.body as { token: string }).token);
+      return reply.code(204).send();
+    },
+  );
+  app.delete(
+    '/v1/me',
+    { schema: contractSchema(routeSchemas.accountDelete) },
+    async (request, reply) => {
+      const header = request.headers.authorization;
+      if (!header?.startsWith('Bearer ') || header.length > 8200)
+        throw new AppError(401, 'UNAUTHENTICATED', 'Invalid session.');
+      await accounts.deleteMe(header.slice(7));
+      return reply.code(204).send();
+    },
+  );
 }
