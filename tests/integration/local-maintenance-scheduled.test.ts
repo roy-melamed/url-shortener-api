@@ -14,6 +14,7 @@ suite('guarded scheduled maintenance against disposable PostgreSQL', () => {
   let admin: Pool;
   let pool: Pool;
   let fixture: NonNullable<ReturnType<typeof createFixtureMaintenance>>;
+  let schemaReady = false;
   let now = new Date('2026-03-08T02:59:00Z');
   let scheduled: (() => void) | undefined;
   const reports: Array<[LocalMaintenanceJob, MaintenanceResult]> = [];
@@ -65,6 +66,7 @@ suite('guarded scheduled maintenance against disposable PostgreSQL', () => {
       migrationsTable: 'pgmigrations',
       logger: { info: () => {}, warn: () => {}, error: () => {} },
     });
+    schemaReady = true;
     pool = new Pool({
       connectionString: target.databaseUrl,
       max: 2,
@@ -75,8 +77,11 @@ suite('guarded scheduled maintenance against disposable PostgreSQL', () => {
     await fixture?.close();
     await pool?.end();
     if (admin) {
-      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-      await admin.end();
+      try {
+        if (schemaReady) await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      } finally {
+        await admin.end();
+      }
     }
   });
   it('automatically dispatches each UTC job with exact cutoffs and unchanged all-time/control data', async () => {
