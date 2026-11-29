@@ -4,7 +4,7 @@ import type { ClickMessage } from '../redirect/service.ts';
 import { isCanonicalReferrerHost } from '../redirect/referrer.ts';
 
 /** Only the privacy-safe producer contract is accepted; no payload is persisted. */
-function validate(message: ClickMessage): void {
+export function validateClickMessage(message: ClickMessage): void {
   if (
     !message ||
     typeof message !== 'object' ||
@@ -35,7 +35,7 @@ export class ClickAggregator {
     messages: readonly ClickMessage[],
   ): Promise<{ accepted: number; duplicates: number; orphaned: number }> {
     if (!Array.isArray(messages) || messages.length > 100) throw new Error('Invalid click batch.');
-    for (const message of messages) validate(message);
+    for (const message of messages) validateClickMessage(message);
     const client = await this.pool.connect();
     let discard: Error | undefined;
     try {
