@@ -5,6 +5,7 @@ import { AppError } from '../platform/errors.ts';
 import { enforceRequestLimit } from '../platform/request-limit-hook.ts';
 import type { InProcessRequestLimiter } from '../platform/request-limiter.ts';
 import { type AnalyticsRead, parseAnalyticsRange } from './read.ts';
+import { contractSchema, routeSchemas } from '../contracts/route-schemas.ts';
 
 export function registerAnalyticsRoutes(
   app: FastifyInstance,
@@ -15,6 +16,7 @@ export function registerAnalyticsRoutes(
   app.get<{ Params: { id: string }; Querystring: Record<string, unknown> }>(
     '/v1/links/:id/analytics',
     {
+      schema: contractSchema(routeSchemas.analytics),
       preHandler: [
         auth.authenticate,
         async (request, reply) => {

@@ -1,4 +1,5 @@
 import { createPublicKey } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../app.ts';
 import { ApiKeys } from '../auth/api-keys.ts';
 import { BearerAuthentication } from '../auth/bearer-auth.ts';
@@ -18,7 +19,10 @@ import { processRequestLimiter } from './process-request-limiter.ts';
  * All targets/trust settings come from explicit environment injection. No
  * generated/fallback keys, signing capability, provider discovery or test stores.
  */
-export function buildRuntimeApp(environment: NodeJS.ProcessEnv = process.env) {
+export function buildRuntimeApp(
+  environment: NodeJS.ProcessEnv = process.env,
+  instrument?: (app: FastifyInstance) => void,
+) {
   const config = loadConfig(environment);
   let verifier: JoseAccessTokenVerifier;
   let origin: string;
@@ -76,6 +80,7 @@ export function buildRuntimeApp(environment: NodeJS.ProcessEnv = process.env) {
     }),
     qr: new QrService(new PostgresQrLinkStore(pool), origin),
     requestLimiter: processRequestLimiter,
+    instrument,
   });
   pool.on('error', () => {
     app.log.error('Database connection unavailable.');

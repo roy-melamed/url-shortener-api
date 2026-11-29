@@ -6,6 +6,7 @@ import { AppError } from '../platform/errors.ts';
 import { enforceRequestLimit } from '../platform/request-limit-hook.ts';
 import type { InProcessRequestLimiter } from '../platform/request-limiter.ts';
 import type { LinkManagement } from './service.ts';
+import { contractSchema, routeSchemas } from '../contracts/route-schemas.ts';
 
 const destination = z
   .string()
@@ -44,19 +45,23 @@ export function registerLinkManagement(
       });
     },
   ];
-  app.get<{ Querystring: Record<string, unknown> }>('/v1/links', { preHandler }, async (request) =>
-    service.list(auth.principal(request).userId, request.query),
+  app.get<{ Querystring: Record<string, unknown> }>(
+    '/v1/links',
+    { preHandler, schema: contractSchema(routeSchemas.linkList) },
+    async (request) => service.list(auth.principal(request).userId, request.query),
   );
   const id = (request: { params: { id: string } }) => {
     if (!isCanonicalUuid(request.params.id)) throw invalid();
     return request.params.id;
   };
-  app.get<{ Params: { id: string } }>('/v1/links/:id', { preHandler }, async (request) =>
-    service.get(id(request), auth.principal(request).userId),
+  app.get<{ Params: { id: string } }>(
+    '/v1/links/:id',
+    { preHandler, schema: contractSchema(routeSchemas.linkGet) },
+    async (request) => service.get(id(request), auth.principal(request).userId),
   );
   app.patch<{ Params: { id: string } }>(
     '/v1/links/:id',
-    { preHandler, bodyLimit: 16_384 },
+    { preHandler, bodyLimit: 16_384, schema: contractSchema(routeSchemas.linkPatch) },
     async (request) => {
       const parsed = patch.safeParse(request.body);
       if (!parsed.success) throw invalid();
@@ -65,7 +70,7 @@ export function registerLinkManagement(
   );
   app.put<{ Params: { id: string } }>(
     '/v1/links/:id/disabled',
-    { preHandler, bodyLimit: 16_384 },
+    { preHandler, bodyLimit: 16_384, schema: contractSchema(routeSchemas.linkDisable) },
     async (request, reply) => {
       const parsed = disable.safeParse(request.body);
       if (!parsed.success) throw invalid();
@@ -75,7 +80,7 @@ export function registerLinkManagement(
   );
   app.delete<{ Params: { id: string } }>(
     '/v1/links/:id',
-    { preHandler },
+    { preHandler, schema: contractSchema(routeSchemas.linkDelete) },
     async (request, reply) => {
       await service.delete(id(request), auth.principal(request).userId);
       return reply.code(204).send();
