@@ -84,7 +84,7 @@ export async function generateRuntimeOpenApi(mutate?: (route: Captured) => void)
           const noStore =
             path === '/{slug}' ||
             path.startsWith('/v1/auth/api-keys') ||
-            (path === '/v1/links' && method === 'post') ||
+            path === '/v1/links' ||
             (path.endsWith('/analytics') && ['200', '403', '404', '503'].includes(status)) ||
             (path.endsWith('/qr') && status === '200');
           if (noStore)

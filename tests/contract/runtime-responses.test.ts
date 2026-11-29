@@ -210,6 +210,7 @@ describe('runtime responses against captured route contracts', () => {
       json('/v1/links', 'post', 400, badLinkBeforeAuth.json());
       const listing = await app.inject({ url: '/v1/links?pageSize=5', headers: auth });
       expect(listing.statusCode).toBe(200);
+      expect(listing.headers['cache-control']).toBe('no-store');
       json('/v1/links', 'get', 200, listing.json());
       const fetched = await app.inject({ url: `/v1/links/${linkId}`, headers: auth });
       json('/v1/links/{id}', 'get', 200, fetched.json());

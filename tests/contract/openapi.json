@@ -1056,7 +1056,10 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
           },
           "400": {
             "content": {
@@ -1110,7 +1113,10 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
           },
           "401": {
             "content": {
@@ -1164,7 +1170,10 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
           },
           "429": {
             "content": {
@@ -1219,7 +1228,10 @@
               }
             },
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
+              "Retry-After": { "schema": { "type": "string" } }
+            }
           },
           "500": {
             "content": {
@@ -1273,7 +1285,10 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
           },
           "503": {
             "content": {
@@ -1327,7 +1342,10 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
           }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
@@ -1343,15 +1361,43 @@
           }
         ],
         "responses": {
-          "200": { "description": "Default Response" },
-          "400": { "description": "Default Response" },
-          "401": { "description": "Default Response" },
+          "200": {
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
+          },
           "429": {
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
+              "Retry-After": { "schema": { "type": "string" } }
+            }
           },
-          "500": { "description": "Default Response" },
-          "503": { "description": "Default Response" }
+          "500": {
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
+          },
+          "503": {
+            "description": "Default Response",
+            "headers": {
+              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+            }
+          }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
       },
