@@ -20,6 +20,7 @@
  * local runtime never uses this factory (it uses `src/index.ts` + `listen`).
  */
 import awsLambdaFastify, { type PromiseHandler } from 'aws-lambda-fastify';
+import type { FastifyInstance } from 'fastify';
 import { buildRuntimeApp, type RuntimeAccountOptions } from '../platform/http-runtime.ts';
 
 /**
@@ -32,8 +33,9 @@ import { buildRuntimeApp, type RuntimeAccountOptions } from '../platform/http-ru
 export function createHttpHandler(
   environment: NodeJS.ProcessEnv = process.env,
   accountOptions?: RuntimeAccountOptions,
+  instrument?: (app: FastifyInstance) => void,
 ): PromiseHandler {
-  const { app } = buildRuntimeApp(environment, undefined, accountOptions);
+  const { app } = buildRuntimeApp(environment, instrument, accountOptions);
   const bridge = awsLambdaFastify(app);
   // Warm routing/table once per cold start (URL-7 semantics, preserved).
   const ready = app.ready();

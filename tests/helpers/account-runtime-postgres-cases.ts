@@ -1,9 +1,11 @@
 import { generateKeyPairSync } from 'node:crypto';
 import type { Context } from 'aws-lambda';
-import awsLambdaFastify from 'aws-lambda-fastify';
+import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildRuntimeApp } from '../../src/platform/http-runtime.ts';
+import { createHttpHandler } from '../../src/functions/http.ts';
+import type { MailTransport } from '../../src/platform/verification-mail.ts';
 import { runtimeFixtureEnvironment } from './http-runtime-environment.ts';
 
 export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
@@ -28,19 +30,27 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
           DATABASE_URL: database.toString(),
           JWT_PUBLIC_KEY_PEM: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
         });
-        const { app } = buildRuntimeApp(env, undefined, {
+        const logOutput = vi.spyOn(process.stdout, 'write');
+        const options = {
           privateKeyPem: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
           verificationEndpoint: 'https://short.example.invalid/v1/auth/emails/verify',
           mailFrom: 'noreply@example.invalid',
           mailTransport: {
-            sendMail: async (message) => {
+            sendMail: async (message: Parameters<MailTransport['sendMail']>[0]) => {
               messages.push(message.text);
             },
           },
           emailTokenTtlMs: 60_000,
           refreshTokenTtlMs: 120_000,
-        });
-        const bridge = awsLambdaFastify(app);
+        };
+        let app: FastifyInstance;
+        const bridge =
+          path === 'lambda'
+            ? createHttpHandler(env, options, (instance) => {
+                app = instance;
+              })
+            : undefined;
+        if (path === 'local') app = buildRuntimeApp(env, undefined, options).app;
         const request = async (
           method: 'POST' | 'DELETE',
           url: string,
@@ -48,11 +58,11 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
           token?: string,
         ) => {
           const headers = {
-            'content-type': 'application/json',
+            ...(body ? { 'content-type': 'application/json' } : {}),
             ...(token ? { authorization: `Bearer ${token}` } : {}),
           };
           if (path === 'local') {
-            const response = await app.inject({
+            const response = await app!.inject({
               method,
               url,
               headers,
@@ -60,7 +70,6 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
             });
             return { status: response.statusCode, body: response.body };
           }
-          await app.ready();
           const event = {
             version: '2.0',
             rawPath: url,
@@ -86,7 +95,7 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
             ...(body ? { body: JSON.stringify(body) } : {}),
             isBase64Encoded: false,
           };
-          const response = await bridge(event, {} as Context);
+          const response = await bridge!(event, {} as Context);
           return { status: response.statusCode, body: response.body };
         };
         try {
@@ -123,6 +132,8 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
               )
             ).status,
           ).toBe(201);
+          const link = (await pool.query('SELECT id FROM links')).rows[0].id;
+          await pool.query('INSERT INTO click_buckets_daily VALUES($1,CURRENT_DATE,1)', [link]);
           const refresh = await request('POST', '/v1/auth/tokens/refresh', {
             token: session.refreshToken,
           });
@@ -138,6 +149,10 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
           expect((await pool.query('SELECT count(*)::int AS count FROM links')).rows[0].count).toBe(
             0,
           );
+          expect(
+            (await pool.query('SELECT count(*)::int AS count FROM click_buckets_daily')).rows[0]
+              .count,
+          ).toBe(0);
           expect((await pool.query('SELECT count(*)::int AS count FROM users')).rows[0].count).toBe(
             0,
           );
@@ -154,8 +169,20 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
             "UPDATE email_tokens SET expires_at = now() - interval '1 second' WHERE used_at IS NULL",
           );
           expect((await request('POST', '/v1/auth/emails/verify', expired)).status).toBe(401);
+          const logs = logOutput.mock.calls.map(([chunk]) => String(chunk)).join('');
+          expect(logs).toContain('request completed');
+          for (const secret of [
+            credentials.password,
+            verification.token,
+            session.accessToken,
+            session.refreshToken,
+            expired.token,
+          ]) {
+            expect(logs).not.toContain(secret);
+          }
         } finally {
-          await app.close();
+          await app!.close();
+          logOutput.mockRestore();
         }
       },
       30_000,
