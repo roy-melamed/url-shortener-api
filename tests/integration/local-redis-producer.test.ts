@@ -19,7 +19,9 @@ suite('owned disposable Redis producer', () => {
     if (!/^[a-f0-9]{32}$/.test(owner) || !/^[a-f0-9]{64}$/.test(id))
       throw new Error('Invalid fixture ownership proof.');
     const [info] = JSON.parse(execFileSync('docker', ['inspect', id], { encoding: 'utf8' }));
-    const binding = info.NetworkSettings.Ports['6379/tcp'];
+    const command = info.Config.Cmd as string[];
+    const hasPair = (name: string, value: string) =>
+      command.some((part, index) => part === name && command[index + 1] === value);
     if (
       info.Config.Labels['url-local-fixture'] !== owner ||
       info.Config.Image !==
@@ -27,9 +29,12 @@ suite('owned disposable Redis producer', () => {
       info.State.Running !== true ||
       info.Mounts.length !== 0 ||
       !info.HostConfig.Tmpfs?.['/data'] ||
-      binding?.length !== 1 ||
-      binding[0].HostIp !== '127.0.0.1' ||
-      Number(binding[0].HostPort) !== port
+      info.HostConfig.NetworkMode !== 'host' ||
+      !hasPair('--bind', '127.0.0.1') ||
+      !hasPair('--port', String(port)) ||
+      !execFileSync('docker', ['logs', id], { encoding: 'utf8' }).includes(
+        'Ready to accept connections',
+      )
     )
       throw new Error('Unowned or non-loopback Redis fixture.');
     const stream = `fixture:${owner}:clicks`;
@@ -111,6 +116,7 @@ suite('owned disposable Redis producer', () => {
         await app.close();
       }
     } finally {
+      if (client.isReady) await client.del(stream);
       if (client.isOpen) client.destroy();
     }
   });

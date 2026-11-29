@@ -38,6 +38,10 @@ export class BoundedClickAggregator {
   private readonly pool: Pick<Pool, 'connect'>;
   private readonly limits: Readonly<BatchLimits>;
 
+  get maxBatchMs(): number {
+    return this.limits.totalMs;
+  }
+
   constructor(pool: Pick<Pool, 'connect'>, limits: Readonly<BatchLimits> = LOCAL_BATCH_LIMITS) {
     if (
       [
