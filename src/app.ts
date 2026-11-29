@@ -58,9 +58,12 @@ import {
   codeForStatus,
   type ErrorDetail,
 } from './platform/errors.ts';
+import type { LocalMetricReporter } from './platform/local-metrics.ts';
 
 export interface BuildAppOptions {
   config: AppConfig;
+  /** Explicit local synchronous sink; no exporter or implicit runtime activation. */
+  metrics?: LocalMetricReporter;
   /** Explicit, bounded dependency probe; absent from standalone app fixtures. */
   readiness?: () => Promise<boolean>;
   /** Privacy-protected createLogger instance (tests/custom destinations). */
@@ -142,6 +145,7 @@ function mapError(error: unknown): MappedError {
  */
 export function buildApp({
   config,
+  metrics,
   readiness,
   logger,
   accounts,
@@ -174,6 +178,12 @@ export function buildApp({
   ) => {
     if (completed.has(request)) return;
     completed.add(request);
+    metrics?.record(
+      request.routeOptions?.url,
+      reply.statusCode,
+      durationMs,
+      redirectObservation(request),
+    );
     let principal: RequestCompletion['principal'] = { type: 'anonymous', id: null };
     if (bearerAuth) {
       try {
