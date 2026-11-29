@@ -233,6 +233,7 @@ export function contractSchema(documentation: object) {
         (name === 'qr' && status === '200')
       )
         headers['Cache-Control'] = header('no-store when applied by the route.');
+      if (name?.startsWith('key')) headers.Pragma = header('no-cache');
       if (name === 'qr' && status === '200') headers['Content-Disposition'] = header();
       const content =
         name === 'qr' && status === '200'
