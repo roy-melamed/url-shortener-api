@@ -8,6 +8,13 @@ export interface AnalyticsResponse {
   countryBreakdown: Array<{ country: string | null; label: string; count: string }>;
 }
 export type AnalyticsRange = { from: string; to: string } | null;
+interface AnalyticsQueryRow {
+  present: boolean;
+  owned: boolean;
+  totalClicks: string | null;
+  referrerBreakdown: AnalyticsResponse['referrerBreakdown'] | null;
+  countryBreakdown: AnalyticsResponse['countryBreakdown'] | null;
+}
 const invalid = () => new AppError(400, 'VALIDATION_ERROR', 'Invalid analytics request.');
 
 /** Strict UTC dates; arithmetic uses epoch-day differences, never local timezone. */
@@ -43,7 +50,7 @@ export class AnalyticsRead {
     const countryTable = range ? 'country_buckets_daily' : 'country_totals';
     const filter = range ? ' AND day >= $3::date AND day < $4::date' : '';
     try {
-      const result = await this.pool.query<AnalyticsResponse>(
+      const result = await this.pool.query<AnalyticsQueryRow>(
         `WITH owned AS (
           SELECT id, click_count::text AS total FROM links WHERE id=$1 AND user_id=$2
         ), refs AS (
@@ -53,19 +60,24 @@ export class AnalyticsRead {
           SELECT country_code::text AS code, sum(count)::text AS count FROM ${countryTable}
           WHERE link_id=(SELECT id FROM owned)${filter} GROUP BY country_code
         )
-        SELECT owned.total AS "totalClicks",
+        SELECT EXISTS(SELECT 1 FROM links WHERE id=$1) AS present,
+          (owned.id IS NOT NULL) AS owned, owned.total AS "totalClicks",
+          CASE WHEN owned.id IS NOT NULL THEN
           COALESCE((SELECT jsonb_agg(jsonb_build_object('referrerHost',referrer_host,'count',count)
-            ORDER BY referrer_host COLLATE "C") FROM refs),'[]'::jsonb) AS "referrerBreakdown",
+            ORDER BY referrer_host COLLATE "C") FROM refs),'[]'::jsonb) END AS "referrerBreakdown",
+          CASE WHEN owned.id IS NOT NULL THEN
           COALESCE((SELECT jsonb_agg(jsonb_build_object(
             'country',CASE WHEN code='ZZ' THEN NULL ELSE code END,
             'label',CASE WHEN code='ZZ' THEN 'unknown' ELSE code END,'count',count)
-            ORDER BY (code='ZZ'),code COLLATE "C") FROM countries),'[]'::jsonb) AS "countryBreakdown"
-        FROM owned`,
+            ORDER BY (code='ZZ'),code COLLATE "C") FROM countries),'[]'::jsonb) END AS "countryBreakdown"
+        FROM (VALUES (1)) AS anchor(n) LEFT JOIN owned ON true`,
         range ? [id, userId, range.from, range.to] : [id, userId],
       );
-      if (result.rows[0]) {
-        const row = result.rows[0];
-        const decimal = (value: string) =>
+      const row = result.rows[0];
+      if (!row || typeof row.present !== 'boolean' || typeof row.owned !== 'boolean')
+        throw new Error('Invalid analytics status.');
+      if (row.owned) {
+        const decimal = (value: unknown) =>
           typeof value === 'string' && /^(0|[1-9]\d*)$/.test(value);
         if (
           !decimal(row.totalClicks) ||
@@ -85,14 +97,13 @@ export class AnalyticsRead {
           )
         )
           throw new Error('Invalid stored analytics.');
-        return row;
+        return {
+          totalClicks: row.totalClicks!,
+          referrerBreakdown: row.referrerBreakdown!,
+          countryBreakdown: row.countryBreakdown!,
+        };
       }
-      const exists = await this.pool.query(
-        'SELECT EXISTS(SELECT 1 FROM links WHERE id=$1) AS present',
-        [id],
-      );
-      if (exists.rows[0]?.present)
-        throw new AppError(403, 'FORBIDDEN', 'Link is not owned by this user.');
+      if (row.present) throw new AppError(403, 'FORBIDDEN', 'Link is not owned by this user.');
       throw new AppError(404, 'NOT_FOUND', 'Link not found.');
     } catch (error) {
       if (error instanceof AppError) throw error;

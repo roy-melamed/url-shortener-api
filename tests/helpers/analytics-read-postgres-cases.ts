@@ -107,6 +107,8 @@ export function registerAnalyticsReadPostgresCases(getPool: () => Pool): void {
       return {
         pool,
         app,
+        owner,
+        other,
         target,
         zero,
         control,
@@ -116,6 +118,45 @@ export function registerAnalyticsReadPostgresCases(getPool: () => Pool): void {
         keyId: key.json().id as string,
       };
     }
+    it('uses one analytics statement for owner, non-owner and missing without returning aggregates on a miss', async () => {
+      const f = await fixture();
+      const calls: unknown[] = [];
+      const rows: unknown[] = [];
+      const tracked = {
+        query: async (text: string, values: unknown[]) => {
+          calls.push(values);
+          const result = await f.pool.query(text, values);
+          rows.push(result.rows[0]);
+          return result;
+        },
+      } as unknown as Pick<Pool, 'query'>;
+      const analytics = new AnalyticsRead(tracked);
+      const owned = await analytics.get(f.target, f.owner, null);
+      expect(owned.totalClicks).toBe('9007199254740993');
+      expect(calls).toHaveLength(1);
+      await expect(analytics.get(f.target, f.other, null)).rejects.toMatchObject({
+        statusCode: 403,
+      });
+      expect(calls).toHaveLength(2);
+      expect(rows[1]).toEqual({
+        present: true,
+        owned: false,
+        totalClicks: null,
+        referrerBreakdown: null,
+        countryBreakdown: null,
+      });
+      await expect(analytics.get(randomUUID(), f.owner, null)).rejects.toMatchObject({
+        statusCode: 404,
+      });
+      expect(calls).toHaveLength(3);
+      expect(rows[2]).toEqual({
+        present: false,
+        owned: false,
+        totalClicks: null,
+        referrerBreakdown: null,
+        countryBreakdown: null,
+      });
+    });
     it('returns lossless independent all-time and UTC half-open breakdowns for JWT and API key', async () => {
       const f = await fixture(),
         path = `/v1/links/${f.target}/analytics`;

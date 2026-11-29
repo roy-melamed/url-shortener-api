@@ -3,6 +3,25 @@ import type { Pool } from 'pg';
 import { AnalyticsRead, parseAnalyticsRange } from '../../src/analytics/read.ts';
 
 describe('analytics read boundaries', () => {
+  it.each([
+    ['non-owner', true, 403],
+    ['absent', false, 404],
+  ] as const)('uses exactly one analytics query for %s', async (_name, present, statusCode) => {
+    const query = vi.fn().mockResolvedValueOnce({
+      rows: [
+        {
+          present,
+          owned: false,
+          totalClicks: null,
+          referrerBreakdown: null,
+          countryBreakdown: null,
+        },
+      ],
+    });
+    const service = new AnalyticsRead({ query } as unknown as Pick<Pool, 'query'>);
+    await expect(service.get('id', 'principal', null)).rejects.toMatchObject({ statusCode });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
   it('validates strict UTC date ranges and cardinality without local timezone', () => {
     expect(parseAnalyticsRange({})).toBeNull();
     expect(parseAnalyticsRange({ from: '2024-02-29', to: '2024-03-01' })).toEqual({
@@ -23,11 +42,9 @@ describe('analytics read boundaries', () => {
     const result = { totalClicks: '9007199254740993', referrerBreakdown: [], countryBreakdown: [] };
     const query = vi
       .fn()
-      .mockResolvedValueOnce({ rows: [result] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ present: true }] })
-      .mockResolvedValueOnce({ rows: [] })
-      .mockResolvedValueOnce({ rows: [{ present: false }] })
+      .mockResolvedValueOnce({ rows: [{ ...result, owned: true, present: true }] })
+      .mockResolvedValueOnce({ rows: [{ present: true, owned: false }] })
+      .mockResolvedValueOnce({ rows: [{ present: false, owned: false }] })
       .mockRejectedValueOnce(new Error('private storage detail'));
     const service = new AnalyticsRead({ query } as unknown as Pick<Pool, 'query'>);
     expect(await service.get('id', 'owner', null)).toEqual(result);
@@ -35,7 +52,9 @@ describe('analytics read boundaries', () => {
     expect(query.mock.calls[0]![0]).toContain('WHERE id=$1 AND user_id=$2');
     expect(query.mock.calls[0]![1]).toEqual(['id', 'owner']);
     await expect(service.get('id', 'other', null)).rejects.toMatchObject({ statusCode: 403 });
+    expect(query).toHaveBeenCalledTimes(2);
     await expect(service.get('id', 'owner', null)).rejects.toMatchObject({ statusCode: 404 });
+    expect(query).toHaveBeenCalledTimes(3);
     await expect(service.get('id', 'owner', null)).rejects.toMatchObject({
       statusCode: 503,
       code: 'INTERNAL',
