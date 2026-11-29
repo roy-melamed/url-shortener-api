@@ -15,6 +15,30 @@ export function registerHttpRuntimePostgresCases(getPool: () => Pool): void {
     afterEach(async () => {
       await Promise.all(apps.splice(0).map((app) => app.close()));
     });
+    it('uses the actual shared runtime pool for readiness against the guarded database', async () => {
+      const pool = getPool();
+      const database = new URL(process.env.TEST_ACCOUNT_DATABASE_URL!);
+      const schema = (await pool.query('SELECT current_schema() AS schema')).rows[0]
+        .schema as string;
+      if (
+        database.hostname !== '127.0.0.1' ||
+        database.pathname !== '/account_auth_test' ||
+        !/^account_fixture_[0-9a-f]+$/.test(schema)
+      )
+        throw new Error('Dedicated runtime PostgreSQL fixture required.');
+      database.searchParams.set('options', `-c search_path=${schema},public`);
+      const { app } = buildRuntimeApp(
+        runtimeFixtureEnvironment({ DATABASE_URL: database.toString() }),
+      );
+      apps.push(app);
+      const ready = await app.inject({ url: '/readyz' });
+      expect(ready.statusCode).toBe(200);
+      expect(ready.json()).toEqual({ status: 'ok' });
+      const head = await app.inject({ method: 'HEAD', url: '/readyz' });
+      expect(head.statusCode).toBe(200);
+      expect(head.body).toBe('');
+      expect((await app.inject({ url: '/healthz' })).statusCode).toBe(200);
+    });
     async function fixture(verified = true) {
       const pool = getPool(),
         owner = randomUUID(),

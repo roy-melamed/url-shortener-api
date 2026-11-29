@@ -7,15 +7,23 @@ describe('offline OpenAPI contract', () => {
   it('generates a validated deterministic snapshot from actual shared-runtime route schemas', async () => {
     const generated = canonical(
       await generateRuntimeOpenApi(
-        process.env.OPENAPI_TEST_DRIFT === '1'
+        process.env.OPENAPI_TEST_READINESS_DRIFT === '1'
           ? (route) => {
-              if (route.method !== 'GET' || route.url !== '/v1/links/:id/analytics') return;
+              if (route.method !== 'GET' || route.url !== '/readyz') return;
               const schema = route.schema as {
-                response: { '200': { properties: { totalClicks: { type: string } } } };
+                response: { '200': { properties: { status: { enum: string[] } } } };
               };
-              schema.response['200'].properties.totalClicks.type = 'integer';
+              schema.response['200'].properties.status.enum = ['intentional-drift'];
             }
-          : undefined,
+          : process.env.OPENAPI_TEST_DRIFT === '1'
+            ? (route) => {
+                if (route.method !== 'GET' || route.url !== '/v1/links/:id/analytics') return;
+                const schema = route.schema as {
+                  response: { '200': { properties: { totalClicks: { type: string } } } };
+                };
+                schema.response['200'].properties.totalClicks.type = 'integer';
+              }
+            : undefined,
       ),
     ) as Record<string, unknown>;
     const expected = JSON.parse(await readFile('tests/contract/openapi.json', 'utf8'));

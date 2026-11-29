@@ -21,6 +21,7 @@ import { PostgresQrLinkStore, QrService } from '../qr/service.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { createPool } from './db.ts';
 import { processRequestLimiter } from './process-request-limiter.ts';
+import { DatabaseReadiness } from './readiness.ts';
 
 /** Shared composition root for local and Lambda entrypoints.
  * The default remains verifier-only. Account signing and mail require explicit
@@ -111,6 +112,7 @@ export function buildRuntimeApp(
   }
   // pg.Pool is lazy: boot/health/anonymous401 open no database connection.
   const pool = createPool(config);
+  const readiness = new DatabaseReadiness(pool);
   const apiKeys = new ApiKeys(new PostgresApiKeyStore(pool));
   const authentication = new BearerAuthentication({ apiKeys, accessTokens: verifier });
   const links = new LinkCreation({
@@ -119,6 +121,7 @@ export function buildRuntimeApp(
   });
   const app = buildApp({
     config,
+    readiness: () => readiness.check(),
     accounts: accountDependencies
       ? new PasswordAccounts({
           store: new PostgresAccountStore(pool),

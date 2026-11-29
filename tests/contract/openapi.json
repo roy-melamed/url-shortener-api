@@ -33,6 +33,140 @@
       },
       "head": { "responses": { "200": { "description": "Default Response" } } }
     },
+    "/readyz": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": { "status": { "enum": ["ok"], "type": "string" } },
+                  "required": ["status"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "UNAUTHENTICATED",
+                            "EMAIL_NOT_VERIFIED",
+                            "FORBIDDEN",
+                            "NOT_FOUND",
+                            "GONE",
+                            "CONFLICT",
+                            "IDEMPOTENCY_IN_PROGRESS",
+                            "IDEMPOTENCY_PAYLOAD_MISMATCH",
+                            "RATE_LIMITED",
+                            "CAPTCHA_REQUIRED",
+                            "CAPTCHA_INVALID",
+                            "INTERNAL"
+                          ],
+                          "type": "string"
+                        },
+                        "details": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "field": { "type": "string" },
+                              "issue": { "type": "string" }
+                            },
+                            "required": ["field", "issue"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "message": { "type": "string" },
+                        "requestId": { "type": "string" },
+                        "suggestions": { "items": { "type": "string" }, "type": "array" }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["error"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "VALIDATION_ERROR",
+                            "UNAUTHENTICATED",
+                            "EMAIL_NOT_VERIFIED",
+                            "FORBIDDEN",
+                            "NOT_FOUND",
+                            "GONE",
+                            "CONFLICT",
+                            "IDEMPOTENCY_IN_PROGRESS",
+                            "IDEMPOTENCY_PAYLOAD_MISMATCH",
+                            "RATE_LIMITED",
+                            "CAPTCHA_REQUIRED",
+                            "CAPTCHA_INVALID",
+                            "INTERNAL"
+                          ],
+                          "type": "string"
+                        },
+                        "details": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "field": { "type": "string" },
+                              "issue": { "type": "string" }
+                            },
+                            "required": ["field", "issue"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "message": { "type": "string" },
+                        "requestId": { "type": "string" },
+                        "suggestions": { "items": { "type": "string" }, "type": "array" }
+                      },
+                      "required": ["code", "message", "requestId"],
+                      "type": "object"
+                    }
+                  },
+                  "required": ["error"],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Default Response"
+          }
+        }
+      },
+      "head": {
+        "responses": {
+          "200": { "description": "Default Response" },
+          "500": { "description": "Default Response" },
+          "503": { "description": "Default Response" }
+        }
+      }
+    },
     "/v1/auth/api-keys": {
       "get": {
         "description": "JWT only; API-key credentials cannot manage keys.",
