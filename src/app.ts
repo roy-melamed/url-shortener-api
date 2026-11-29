@@ -42,6 +42,8 @@ import type { LinkCreation } from './links/create.ts';
 import { registerLinkCreation } from './links/routes.ts';
 import type { LinkManagement } from './management/service.ts';
 import { registerLinkManagement } from './management/routes.ts';
+import type { RedirectService } from './redirect/service.ts';
+import { registerRedirectRoutes } from './redirect/routes.ts';
 import type { QrService } from './qr/service.ts';
 import { registerQrRoutes } from './qr/routes.ts';
 import type { InProcessRequestLimiter } from './platform/request-limiter.ts';
@@ -63,6 +65,7 @@ export interface BuildAppOptions {
   bearerAuth?: { authentication: BearerAuthentication; apiKeys: ApiKeys };
   links?: LinkCreation;
   management?: LinkManagement;
+  redirect?: RedirectService;
   qr?: QrService;
   /** Explicit process-owned shared override for tests/custom composition. */
   requestLimiter?: InProcessRequestLimiter;
@@ -135,6 +138,7 @@ export function buildApp({
   bearerAuth,
   links,
   management,
+  redirect,
   qr,
   requestLimiter = processRequestLimiter,
 }: BuildAppOptions): FastifyInstance {
@@ -275,6 +279,7 @@ export function buildApp({
   if (management && bearerAuth)
     registerLinkManagement(app, management, bearerAuth.authentication, requestLimiter);
   if (qr && bearerAuth) registerQrRoutes(app, qr, bearerAuth.authentication, requestLimiter);
+  if (redirect) registerRedirectRoutes(app, redirect);
 
   return app;
 }

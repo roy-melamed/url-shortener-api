@@ -83,7 +83,7 @@ describe('lambda entrypoint (aws-lambda-fastify, AD-12)', () => {
   });
 
   it('returns the §5.1 envelope with the API Gateway requestId for a 404', async () => {
-    const result = await handler(v2Event('/missing', 'req-2'), context);
+    const result = await handler(v2Event('/missing/path', 'req-2'), context);
     expect(result.statusCode).toBe(404);
     const body = JSON.parse(result.body);
     expect(body.error.code).toBe('NOT_FOUND');

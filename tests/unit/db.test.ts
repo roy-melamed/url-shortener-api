@@ -29,6 +29,7 @@ describe('buildPoolConfig (design §9.4)', () => {
     const poolCfg = buildPoolConfig(cfg);
     expect(poolCfg.connectionString).toBe(baseEnv.DATABASE_URL);
     expect(poolCfg.max).toBe(2);
+    expect(poolCfg.connectionTimeoutMillis).toBe(1000);
     expect(poolCfg.statement_timeout).toBe(5_000);
     expect(poolCfg.idleTimeoutMillis).toBe(10_000);
     expect(poolCfg.ssl).toBe(false);
