@@ -46,7 +46,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@apidevtools/swagger-parser": "13.1.0",
+    "@apidevtools/swagger-parser": "12.1.0",
     "@eslint/js": "10.0.1",
     "@fastify/swagger": "9.9.5",
     "@types/aws-lambda": "8.10.164",
