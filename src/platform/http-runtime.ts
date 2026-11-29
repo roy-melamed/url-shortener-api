@@ -6,6 +6,7 @@ import { JoseAccessTokenVerifier } from '../auth/crypto.ts';
 import { PostgresApiKeyStore } from '../auth/postgres-api-key-store.ts';
 import { LinkCreation } from '../links/create.ts';
 import { PostgresLinkCreationStore } from '../links/postgres-create-store.ts';
+import { PostgresQrLinkStore, QrService } from '../qr/service.ts';
 import { ConfigError, loadConfig } from './config.ts';
 import { createPool } from './db.ts';
 import { processRequestLimiter } from './process-request-limiter.ts';
@@ -64,6 +65,7 @@ export function buildRuntimeApp(environment: NodeJS.ProcessEnv = process.env) {
     config,
     bearerAuth: { authentication, apiKeys },
     links,
+    qr: new QrService(new PostgresQrLinkStore(pool), origin),
     requestLimiter: processRequestLimiter,
   });
   pool.on('error', () => {
