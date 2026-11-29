@@ -13,12 +13,18 @@ const suite = enabled ? describe : describe.skip;
 
 suite('owned disposable Redis producer', () => {
   it('appends the exact synthetic wire fields on the verified loopback fixture', async () => {
+    execFileSync('/bin/bash', ['scripts/local-fixture-guard.sh']);
     const owner = process.env.TEST_LOCAL_REDIS_OWNER ?? '';
     const id = process.env.TEST_LOCAL_REDIS_CONTAINER ?? '';
     const port = Number(process.env.TEST_LOCAL_REDIS_PORT);
     if (!/^[a-f0-9]{32}$/.test(owner) || !/^[a-f0-9]{64}$/.test(id))
       throw new Error('Invalid fixture ownership proof.');
-    const [info] = JSON.parse(execFileSync('docker', ['inspect', id], { encoding: 'utf8' }));
+    const docker = (args: string[]) =>
+      execFileSync('/usr/bin/docker', ['--host', 'unix:///run/docker.sock', ...args], {
+        encoding: 'utf8',
+        env: { PATH: '/usr/bin:/bin', HOME: '/tmp/opencode' },
+      });
+    const [info] = JSON.parse(docker(['inspect', id]));
     const command = info.Config.Cmd as string[];
     const hasPair = (name: string, value: string) =>
       command.some((part, index) => part === name && command[index + 1] === value);
@@ -32,9 +38,7 @@ suite('owned disposable Redis producer', () => {
       info.HostConfig.NetworkMode !== 'host' ||
       !hasPair('--bind', '127.0.0.1') ||
       !hasPair('--port', String(port)) ||
-      !execFileSync('docker', ['logs', id], { encoding: 'utf8' }).includes(
-        'Ready to accept connections',
-      )
+      !docker(['logs', id]).includes('Ready to accept connections')
     )
       throw new Error('Unowned or non-loopback Redis fixture.');
     const stream = `fixture:${owner}:clicks`;

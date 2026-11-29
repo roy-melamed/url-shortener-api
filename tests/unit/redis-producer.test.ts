@@ -44,6 +44,59 @@ describe('bounded local Redis producer', () => {
       if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 5000);
+  it('does not write when connect arrives at the monotonic deadline before the timer', async () => {
+    const server = createServer();
+    let bytes = 0;
+    server.on('connection', (socket) => {
+      socket.on('data', (data) => {
+        bytes += data.length;
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Unexpected socket address.');
+      let now = 0;
+      const producer = new LocalRedisClickProducer({
+        port: address.port,
+        stream,
+        monotonic: () => now,
+      });
+      const result = producer.enqueue(message);
+      now = 1000;
+      await expect(result).rejects.toThrow('Redis append unavailable.');
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      expect(bytes).toBe(0);
+      expect(producer.metrics).toEqual({ confirmed: 0, failed: 1 });
+    } finally {
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 5000);
+  it('rejects a reply at the monotonic deadline even before the timer is delivered', async () => {
+    let now = 0;
+    const server = createServer((socket) => {
+      socket.on('data', () => {
+        now = 1000;
+        socket.write('$3\r\n1-0\r\n');
+      });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Unexpected socket address.');
+      const producer = new LocalRedisClickProducer({
+        port: address.port,
+        stream,
+        monotonic: () => now,
+      });
+      await expect(producer.enqueue(message)).rejects.toThrow('Redis append unavailable.');
+      expect(producer.metrics).toEqual({ confirmed: 0, failed: 1 });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 5000);
   it('bounds actual stalled sockets to 128 and recovers without affecting redirects', async () => {
     const server = createServer();
     let connections = 0;

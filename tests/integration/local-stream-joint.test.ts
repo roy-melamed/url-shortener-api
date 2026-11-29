@@ -6,7 +6,10 @@ import { createClient } from 'redis';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../../src/app.ts';
 import { AnalyticsRead } from '../../src/analytics/read.ts';
-import { BoundedClickAggregator } from '../../src/analytics/bounded-aggregate.ts';
+import {
+  BoundedClickAggregator,
+  createLocalWorkerPool,
+} from '../../src/analytics/bounded-aggregate.ts';
 import { LocalStreamWorker, type WorkerRedis } from '../../src/analytics/local-stream-worker.ts';
 import { ApiKeys } from '../../src/auth/api-keys.ts';
 import { BearerAuthentication } from '../../src/auth/bearer-auth.ts';
@@ -33,7 +36,12 @@ function ownedContainer(
 ) {
   if (!/^[a-f0-9]{64}$/.test(id) || !/^[a-f0-9]{32}$/.test(owner))
     throw new Error('Invalid fixture ownership.');
-  const [info] = JSON.parse(execFileSync('docker', ['inspect', id], { encoding: 'utf8' }));
+  const docker = (args: string[]) =>
+    execFileSync('/usr/bin/docker', ['--host', 'unix:///run/docker.sock', ...args], {
+      encoding: 'utf8',
+      env: { PATH: '/usr/bin:/bin', HOME: '/tmp/opencode' },
+    });
+  const [info] = JSON.parse(docker(['inspect', id]));
   const binding = info.NetworkSettings.Ports[`${port}/tcp`];
   const command = info.Config.Cmd as string[];
   const hasPair = (name: string, value: string) =>
@@ -50,9 +58,7 @@ function ownedContainer(
       ? info.HostConfig.NetworkMode !== 'host' ||
         !hasPair('--bind', '127.0.0.1') ||
         !hasPair('--port', String(configuredPort)) ||
-        !execFileSync('docker', ['logs', id], { encoding: 'utf8' }).includes(
-          'Ready to accept connections',
-        )
+        !docker(['logs', id]).includes('Ready to accept connections')
       : binding?.length !== 1 || binding[0].HostIp !== '127.0.0.1')
   )
     throw new Error('Unowned local fixture.');
@@ -61,6 +67,7 @@ function ownedContainer(
 
 suite('local Redis worker and PostgreSQL joint fixture', () => {
   let pool: Pool;
+  let workerPool: Pool;
   let admin: Pool;
   let redisPort: number;
   let namespace: string;
@@ -71,6 +78,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
   let worker: LocalStreamWorker;
 
   beforeAll(async () => {
+    execFileSync('/bin/bash', ['scripts/local-fixture-guard.sh']);
     const pgPort = ownedContainer(
       process.env.TEST_LOCAL_PG_CONTAINER ?? '',
       process.env.TEST_LOCAL_PG_OWNER ?? '',
@@ -116,6 +124,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
       max: 4,
       options: `-c search_path=${schema},public`,
     });
+    workerPool = createLocalWorkerPool(databaseUrl, schema);
   }, 30_000);
 
   beforeEach(async () => {
@@ -134,7 +143,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     await workerClient.connect();
     worker = new LocalStreamWorker({
       redis: workerClient as unknown as WorkerRedis,
-      aggregator: new BoundedClickAggregator(pool),
+      aggregator: new BoundedClickAggregator(workerPool),
       namespace,
       consumerId: hex(),
     });
@@ -150,6 +159,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     if (workerClient?.isOpen) workerClient.destroy();
   });
   afterAll(async () => {
+    await workerPool?.end();
     await pool?.end();
     if (admin) {
       await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
@@ -174,6 +184,65 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     ]);
     return { owner, link, slug };
   }
+
+  it('bounds saturated worker checkout admission until the real driver waiter drains', async () => {
+    const f = await linkFixture();
+    const held = await workerPool.connect();
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    let begins = 0;
+    const tracked = {
+      connect: () =>
+        workerPool
+          .connect()
+          .then((client) => ({
+            query: (sql: string, values?: unknown[]) => {
+              if (sql.startsWith('BEGIN')) begins++;
+              return client.query(sql, values);
+            },
+            release: (error?: Error) => client.release(error),
+          }))
+          .finally(settle),
+    } as unknown as Pick<Pool, 'connect'>;
+    const aggregator = new BoundedClickAggregator(tracked, {
+      totalMs: 150,
+      checkoutMs: 100,
+      statementMs: 1000,
+      lockMs: 250,
+      idleTransactionMs: 1000,
+    });
+    const event = {
+      eventId: ulid(),
+      linkId: f.link,
+      day: new Date().toISOString().slice(0, 10),
+      referrerHost: '(direct)',
+      countryCode: 'ZZ',
+    };
+    let acknowledgements = 0;
+    try {
+      await expect(
+        aggregator.aggregate([event]).then(() => {
+          acknowledgements++;
+        }),
+      ).rejects.toMatchObject({ name: 'BatchDeadlineError' });
+      expect(workerPool.waitingCount).toBe(1);
+      await expect(aggregator.aggregate([event])).rejects.toThrow('Analytics worker busy.');
+      expect(workerPool.waitingCount).toBe(1);
+      await settled;
+      expect(workerPool.waitingCount).toBe(0);
+      expect(begins).toBe(0);
+      expect(acknowledgements).toBe(0);
+    } finally {
+      held.release();
+    }
+    expect(await new BoundedClickAggregator(workerPool).aggregate([event])).toEqual({
+      accepted: 1,
+      duplicates: 0,
+      orphaned: 0,
+    });
+  }, 10_000);
 
   it('serves redirect, appends, commits and owner-reads once even after replay', async () => {
     const f = await linkFixture();
@@ -594,7 +663,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     };
     worker = new LocalStreamWorker({
       redis: fencedRedis,
-      aggregator: new BoundedClickAggregator(pool),
+      aggregator: new BoundedClickAggregator(workerPool),
       namespace,
       consumerId: hex(),
     });
@@ -658,7 +727,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     };
     worker = new LocalStreamWorker({
       redis: fencedRedis,
-      aggregator: new BoundedClickAggregator(pool),
+      aggregator: new BoundedClickAggregator(workerPool),
       namespace,
       consumerId,
     });
@@ -831,7 +900,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     const now = Date.now() + 48 * 60 * 60 * 1000;
     worker = new LocalStreamWorker({
       redis: workerClient as unknown as WorkerRedis,
-      aggregator: new BoundedClickAggregator(pool),
+      aggregator: new BoundedClickAggregator(workerPool),
       namespace,
       consumerId: hex(),
       now: () => now,
@@ -874,7 +943,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     };
     worker = new LocalStreamWorker({
       redis: interrupted,
-      aggregator: new BoundedClickAggregator(pool),
+      aggregator: new BoundedClickAggregator(workerPool),
       namespace,
       consumerId: hex(),
     });
@@ -905,7 +974,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     await workerClient.connect();
     worker = new LocalStreamWorker({
       redis: workerClient as unknown as WorkerRedis,
-      aggregator: new BoundedClickAggregator(pool),
+      aggregator: new BoundedClickAggregator(workerPool),
       namespace,
       consumerId: hex(),
     });
@@ -937,7 +1006,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     });
     const trackedPool = {
       connect: async () => {
-        const client = await pool.connect();
+        const client = await workerPool.connect();
         return {
           query: async (sql: string, values?: unknown[]) => {
             const result = await client.query(sql, values);
@@ -1004,7 +1073,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     await workerClient.connect();
     worker = new LocalStreamWorker({
       redis: workerClient as unknown as WorkerRedis,
-      aggregator: new BoundedClickAggregator(pool),
+      aggregator: new BoundedClickAggregator(workerPool),
       namespace,
       consumerId: hex(),
     });
@@ -1050,7 +1119,7 @@ suite('local Redis worker and PostgreSQL joint fixture', () => {
     };
     worker = new LocalStreamWorker({
       redis: fencedRedis,
-      aggregator: new BoundedClickAggregator(pool),
+      aggregator: new BoundedClickAggregator(workerPool),
       namespace,
       consumerId: hex(),
     });

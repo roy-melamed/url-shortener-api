@@ -1,6 +1,9 @@
 import type { Pool, PoolClient } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { BoundedClickAggregator } from '../../src/analytics/bounded-aggregate.ts';
+import {
+  BoundedClickAggregator,
+  createLocalWorkerPool,
+} from '../../src/analytics/bounded-aggregate.ts';
 
 const limits = {
   totalMs: 100,
@@ -18,6 +21,19 @@ describe('bounded analytics transaction', () => {
     ).toThrow('Invalid analytics batch limits.');
     expect(connect).not.toHaveBeenCalled();
   });
+  it('rejects unapproved worker database targets before constructing a pool', () => {
+    const schema = `account_fixture_${'a'.repeat(32)}`;
+    for (const url of [
+      'postgres://postgres@inert.invalid:5432/account_auth_test',
+      'postgres://postgres@127.0.0.1:5432/other',
+      'postgres://postgres:secret@127.0.0.1:5432/account_auth_test',
+      'postgres://postgres@127.0.0.1:5432/account_auth_test?host=inert.invalid',
+    ])
+      expect(() => createLocalWorkerPool(url, schema)).toThrow();
+    expect(() =>
+      createLocalWorkerPool('postgres://postgres@127.0.0.1:5432/account_auth_test', 'public'),
+    ).toThrow();
+  });
 
   it('discards a checkout arriving after the deadline without beginning work', async () => {
     let deliver!: (client: PoolClient) => void;
@@ -29,9 +45,11 @@ describe('bounded analytics transaction', () => {
           deliver = resolve;
         }),
     } as unknown as Pool;
-    const aggregate = new BoundedClickAggregator(pool, limits).aggregate([]);
+    const bounded = new BoundedClickAggregator(pool, limits);
+    const aggregate = bounded.aggregate([]);
     const rejected = expect(aggregate).rejects.toMatchObject({ name: 'BatchDeadlineError' });
     await rejected;
+    await expect(bounded.aggregate([])).rejects.toThrow('Analytics worker busy.');
     deliver({ release, query } as unknown as PoolClient);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(query).not.toHaveBeenCalled();

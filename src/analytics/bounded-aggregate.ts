@@ -1,4 +1,4 @@
-import type { Pool, PoolClient } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import type { ClickMessage } from '../redirect/service.ts';
 import { ClickAggregator } from './aggregate.ts';
 
@@ -26,6 +26,30 @@ export class BatchDeadlineError extends Error {
   }
 }
 
+/** Dedicated pool for the explicit disposable local worker; never discovers a target. */
+export function createLocalWorkerPool(connectionString: string, schema: string): Pool {
+  const url = new URL(connectionString);
+  if (
+    url.protocol !== 'postgres:' ||
+    url.hostname !== '127.0.0.1' ||
+    url.pathname !== '/account_auth_test' ||
+    url.username !== 'postgres' ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !/^[1-9]\d{0,4}$/.test(url.port) ||
+    Number(url.port) > 65535 ||
+    !/^account_fixture_[0-9a-f]{32}$/.test(schema)
+  )
+    throw new Error('Invalid local worker database fixture.');
+  return new Pool({
+    connectionString,
+    options: `-c search_path=${schema},public`,
+    max: 1,
+    connectionTimeoutMillis: 1000,
+  });
+}
+
 /**
  * Runs the existing aggregator on a single dedicated, non-pipelined pool
  * checkout. The absolute lifetime starts before checkout and includes COMMIT.
@@ -37,6 +61,7 @@ export class BatchDeadlineError extends Error {
 export class BoundedClickAggregator {
   private readonly pool: Pick<Pool, 'connect'>;
   private readonly limits: Readonly<BatchLimits>;
+  private admitted = false;
 
   get maxBatchMs(): number {
     return this.limits.totalMs;
@@ -59,6 +84,13 @@ export class BoundedClickAggregator {
   }
 
   async aggregate(messages: readonly ClickMessage[]) {
+    if (this.admitted) throw new Error('Analytics worker busy.');
+    this.admitted = true;
+    let checkoutPending = false;
+    let finished = false;
+    const releaseAdmission = () => {
+      if (finished && !checkoutPending) this.admitted = false;
+    };
     const started = performance.now();
     const end = started + this.limits.totalMs;
     let client: PoolClient | undefined;
@@ -94,15 +126,25 @@ export class BoundedClickAggregator {
         check();
         const checkoutEnd = Math.min(end, started + this.limits.checkoutMs);
         checkoutTimer = setTimeout(stop, Math.max(0, checkoutEnd - performance.now()));
-        const checkout = this.pool.connect().then((acquired) => {
-          if (stopped || performance.now() >= checkoutEnd) {
-            stop();
-            acquired.release(new BatchDeadlineError());
-            throw new BatchDeadlineError();
-          }
-          client = acquired;
-          return acquired;
-        });
+        checkoutPending = true;
+        const checkout = Promise.resolve()
+          .then(() => {
+            check();
+            return this.pool.connect();
+          })
+          .then((acquired) => {
+            if (stopped || performance.now() >= checkoutEnd) {
+              stop();
+              acquired.release(new BatchDeadlineError());
+              throw new BatchDeadlineError();
+            }
+            client = acquired;
+            return acquired;
+          })
+          .finally(() => {
+            checkoutPending = false;
+            releaseAdmission();
+          });
         const acquired = await Promise.race([checkout, stopSignal]);
         if (checkoutTimer) clearTimeout(checkoutTimer);
         checkoutTimer = undefined;
@@ -142,6 +184,8 @@ export class BoundedClickAggregator {
       // Covers a synchronous error between successful checkout and the
       // aggregator taking ownership of the wrapped client.
       if (client && !released) discard();
+      finished = true;
+      releaseAdmission();
     }
   }
 }

@@ -6,8 +6,9 @@ export class LocalRedisClickProducer implements ClickProducer {
   readonly metrics = { confirmed: 0, failed: 0 };
   private readonly port: number;
   private readonly stream: string;
+  private readonly monotonic: () => number;
 
-  constructor(options: { port: number; stream: string }) {
+  constructor(options: { port: number; stream: string; monotonic?: () => number }) {
     if (
       !Number.isInteger(options.port) ||
       options.port < 1024 ||
@@ -17,6 +18,7 @@ export class LocalRedisClickProducer implements ClickProducer {
       throw new Error('Invalid local Redis fixture.');
     this.port = options.port;
     this.stream = options.stream;
+    this.monotonic = options.monotonic ?? (() => performance.now());
   }
 
   async enqueue(message: ClickMessage): Promise<void> {
@@ -36,6 +38,7 @@ export class LocalRedisClickProducer implements ClickProducer {
       message.countryCode,
     ];
     const command = `*${fields.length}\r\n${fields.map((field) => `$${Buffer.byteLength(field)}\r\n${field}\r\n`).join('')}`;
+    const deadline = this.monotonic() + 1000;
     try {
       await new Promise<void>((resolve, reject) => {
         const socket = createConnection({ host: '127.0.0.1', port: this.port });
@@ -47,13 +50,19 @@ export class LocalRedisClickProducer implements ClickProducer {
           socket.destroy();
         }, 1000);
         socket.on('error', () => {});
-        socket.on('connect', () => socket.write(command));
+        socket.on('connect', () => {
+          if (this.monotonic() >= deadline) socket.destroy();
+          else socket.write(command);
+        });
         socket.on('data', (data: Buffer) => {
           response += data.toString('ascii');
           if (response.length > 128 || response.startsWith('-')) socket.destroy();
           else if (/^\$\d+\r\n\d+-\d+\r\n$/.test(response)) {
             const [header, value] = response.split('\r\n');
-            confirmed = !expired && Number(header!.slice(1)) === Buffer.byteLength(value!);
+            confirmed =
+              !expired &&
+              this.monotonic() < deadline &&
+              Number(header!.slice(1)) === Buffer.byteLength(value!);
             socket.destroy();
           }
         });
