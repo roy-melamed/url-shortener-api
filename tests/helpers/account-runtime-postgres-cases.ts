@@ -35,6 +35,7 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
           privateKeyPem: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
           verificationEndpoint: 'https://short.example.invalid/v1/auth/emails/verify',
           mailFrom: 'noreply@example.invalid',
+          mailTimeoutMs: 1000,
           mailTransport: {
             sendMail: async (message: Parameters<MailTransport['sendMail']>[0]) => {
               messages.push(message.text);
@@ -205,5 +206,72 @@ export function registerAccountRuntimePostgresCases(getPool: () => Pool): void {
       },
       30_000,
     );
+    it('aborts stalled synthetic mail and rolls back registration with a sanitized error', async () => {
+      const pool = getPool();
+      const database = new URL(process.env.TEST_ACCOUNT_DATABASE_URL!);
+      const schema = (await pool.query('SELECT current_schema() AS schema')).rows[0]
+        .schema as string;
+      if (
+        database.hostname !== '127.0.0.1' ||
+        database.pathname !== '/account_auth_test' ||
+        !/^account_fixture_[0-9a-f]+$/.test(schema)
+      )
+        throw new Error('Dedicated runtime fixture required.');
+      database.searchParams.set('options', `-c search_path=${schema},public`);
+      const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      let aborted = 0;
+      let active = 0;
+      const { app } = buildRuntimeApp(
+        runtimeFixtureEnvironment({
+          DATABASE_URL: database.toString(),
+          JWT_PUBLIC_KEY_PEM: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+        }),
+        undefined,
+        {
+          privateKeyPem: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+          mailFrom: 'noreply@example.invalid',
+          verificationEndpoint: 'https://short.example.invalid/v1/auth/emails/verify',
+          emailTokenTtlMs: 60_000,
+          refreshTokenTtlMs: 120_000,
+          mailTimeoutMs: 25,
+          mailTransport: {
+            sendMail: async (_message, signal) => {
+              active++;
+              return new Promise<never>((_resolve, reject) => {
+                signal.addEventListener(
+                  'abort',
+                  () => {
+                    aborted++;
+                    active--;
+                    reject(new Error('sensitive synthetic mail transport detail'));
+                  },
+                  { once: true },
+                );
+              });
+            },
+          },
+        },
+      );
+      try {
+        const result = await app.inject({
+          method: 'POST',
+          url: '/v1/users',
+          payload: { email: 'timeout@example.invalid', password: 'fixture-password-long' },
+        });
+        expect(result.statusCode).toBe(503);
+        expect(result.body).not.toContain('sensitive synthetic mail transport detail');
+        expect(result.body).not.toContain('fixture-password-long');
+        expect(aborted).toBe(1);
+        expect(active).toBe(0);
+        expect((await pool.query('SELECT count(*)::int AS count FROM users')).rows[0].count).toBe(
+          0,
+        );
+        expect(
+          (await pool.query('SELECT count(*)::int AS count FROM email_tokens')).rows[0].count,
+        ).toBe(0);
+      } finally {
+        await app.close();
+      }
+    }, 10_000);
   });
 }

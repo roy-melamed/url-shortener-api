@@ -6,7 +6,11 @@ import { BearerAuthentication } from '../auth/bearer-auth.ts';
 import { ArgonPasswords, JoseAccessTokens, JoseAccessTokenVerifier } from '../auth/crypto.ts';
 import { PasswordAccounts } from '../auth/accounts.ts';
 import { PostgresAccountStore } from '../auth/postgres-store.ts';
-import { SmtpVerificationMailer, type MailTransport } from './verification-mail.ts';
+import {
+  SmtpVerificationMailer,
+  boundedMailTransport,
+  type AbortableMailTransport,
+} from './verification-mail.ts';
 import { PostgresApiKeyStore } from '../auth/postgres-api-key-store.ts';
 import { LinkCreation } from '../links/create.ts';
 import { PostgresLinkCreationStore } from '../links/postgres-create-store.ts';
@@ -24,7 +28,8 @@ import { processRequestLimiter } from './process-request-limiter.ts';
  */
 export interface RuntimeAccountOptions {
   privateKeyPem: string;
-  mailTransport: MailTransport;
+  mailTransport: AbortableMailTransport;
+  mailTimeoutMs: number;
   mailFrom: string;
   verificationEndpoint: string;
   emailTokenTtlMs: number;
@@ -81,10 +86,11 @@ export function buildRuntimeApp(
       const privateKey = createPrivateKey(accountOptions.privateKeyPem);
       const publicKey = createPublicKey(environment.JWT_PUBLIC_KEY_PEM!);
       if (!createPublicKey(privateKey).equals(publicKey)) throw new Error();
+      if ((privateKey.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw new Error();
       const endpoint = new URL(accountOptions.verificationEndpoint);
       if (endpoint.origin !== origin) throw new Error();
       const mailer = new SmtpVerificationMailer(
-        accountOptions.mailTransport,
+        boundedMailTransport(accountOptions.mailTransport, accountOptions.mailTimeoutMs),
         accountOptions.mailFrom,
         accountOptions.verificationEndpoint,
       );
