@@ -187,6 +187,16 @@ export function registerRedirectPostgresCases(getPool: () => Pool): void {
       const deleteId = await create('DeleteMe');
       expect((await request(b, 'DeleteMe')).statusCode).toBe(302);
       expect(
+        (
+          await runtime.inject({
+            method: 'PUT',
+            url: `/v1/links/${deleteId}/disabled`,
+            headers,
+            payload: { disabled: true },
+          })
+        ).statusCode,
+      ).toBe(204);
+      expect(
         (await runtime.inject({ method: 'DELETE', url: `/v1/links/${deleteId}`, headers }))
           .statusCode,
       ).toBe(204);
