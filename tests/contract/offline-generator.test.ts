@@ -30,4 +30,29 @@ describe('offline OpenAPI contract', () => {
       SwaggerParser.validate(broken as never, { resolve: { external: false } }),
     ).rejects.toThrow();
   });
+  it('projects captured QR media metadata and detects its drift', async () => {
+    const expected = JSON.parse(await readFile('tests/contract/openapi.json', 'utf8'));
+    const mutated = canonical(
+      await generateRuntimeOpenApi((route) => {
+        if (route.method !== 'GET' || route.url !== '/v1/links/:id/qr') return;
+        const metadata = route.schema as { response: { '200': { description?: string } } };
+        metadata.response['200'].description = 'intentional QR drift';
+      }),
+    );
+    expect(mutated).not.toEqual(expected);
+    const result = mutated as {
+      paths: Record<
+        string,
+        {
+          get: {
+            responses: { '200': { content: { 'image/png': { schema: { description: string } } } } };
+          };
+        }
+      >;
+    };
+    expect(
+      result.paths['/v1/links/{id}/qr']!.get.responses['200'].content['image/png'].schema
+        .description,
+    ).toBe('intentional QR drift');
+  });
 });

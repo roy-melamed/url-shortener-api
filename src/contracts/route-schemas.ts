@@ -14,6 +14,14 @@ const uuid = {
 };
 const date = { type: 'string', format: 'date-time' };
 const nullableDate = { ...date, nullable: true };
+const destination = {
+  type: 'string',
+  minLength: 1,
+  maxLength: 2048,
+  pattern: '^[hH][tT][tT][pP][sS]?://',
+  description:
+    'HTTP(S) URL with hostname; runtime parses with WHATWG URL and rejects surrounding whitespace and control characters.',
+};
 const object = (properties: object, required: string[] = Object.keys(properties)) => ({
   type: 'object',
   properties,
@@ -75,7 +83,7 @@ export const routeSchemas = {
   keyCreate: {
     security: jwtSecurity,
     description: 'JWT only; API-key credentials cannot manage keys.',
-    body: object({ name: { type: 'string', minLength: 1, maxLength: 128 } }),
+    body: object({ name: { type: 'string', minLength: 1, maxLength: 128, pattern: '\\S' } }),
     response: responses({ 201: object({ ...keyMetadata, key: text }) }, [400, 401, 413, 415, 503]),
   },
   keyList: {
@@ -100,7 +108,7 @@ export const routeSchemas = {
     ),
     body: object(
       {
-        destinationUrl: { type: 'string', maxLength: 2048 },
+        destinationUrl: destination,
         slug: { type: 'string', minLength: 3, maxLength: 50, pattern: '^[a-zA-Z0-9]{3,50}$' },
         expiresAt: nullableDate,
       },
@@ -111,7 +119,16 @@ export const routeSchemas = {
   linkList: {
     security,
     querystring: object(
-      { cursor: text, pageSize: { type: 'integer', minimum: 1, maximum: 100 } },
+      {
+        cursor: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 256,
+          pattern: '^[A-Za-z0-9_-]+$',
+          description: 'Base64url encoded cursor containing a valid timestamp and canonical UUID.',
+        },
+        pageSize: { type: 'integer', minimum: 1, maximum: 100 },
+      },
       [],
     ),
     response: responses(
@@ -128,7 +145,7 @@ export const routeSchemas = {
   linkPatch: {
     security,
     params: id,
-    body: object({ destinationUrl: { type: 'string', minLength: 1, maxLength: 2048 } }),
+    body: object({ destinationUrl: destination }),
     response: responses({ 200: link }, [...authErrors, 413, 415]),
   },
   linkDisable: {
@@ -180,5 +197,52 @@ export const routeSchemas = {
 } as const;
 
 export function contractSchema(documentation: object) {
-  return { 'x-contract': documentation } as unknown as FastifySchema;
+  const names = Object.entries(routeSchemas).find(([, schema]) => schema === documentation);
+  const name = names?.[0];
+  const limited = [
+    'linkCreate',
+    'linkList',
+    'linkGet',
+    'linkPatch',
+    'linkDisable',
+    'linkDelete',
+    'analytics',
+    'qr',
+  ].includes(name ?? '');
+  const header = (description?: string) => ({
+    schema: { type: 'string' },
+    ...(description ? { description } : {}),
+  });
+  const schema = documentation as { response?: Record<string, unknown> };
+  const output = Object.fromEntries(
+    Object.keys(schema.response ?? {}).map((status) => {
+      const headers: Record<string, object> = {};
+      if (name === 'redirect' && status === '302') headers.Location = header();
+      if (status === '429' || (name === 'linkCreate' && status === '409'))
+        headers['Retry-After'] = header('Present when retry is advised.');
+      if (limited) {
+        for (const h of ['RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset'])
+          headers[h] = header('Present when the authenticated limiter is reached.');
+      }
+      if (
+        name === 'redirect' ||
+        name?.startsWith('key') ||
+        name === 'linkCreate' ||
+        name === 'linkList' ||
+        (name === 'analytics' && ['200', '403', '404', '503'].includes(status)) ||
+        (name === 'qr' && status === '200')
+      )
+        headers['Cache-Control'] = header('no-store when applied by the route.');
+      if (name === 'qr' && status === '200') headers['Content-Disposition'] = header();
+      const content =
+        name === 'qr' && status === '200'
+          ? {
+              'image/png': { schema: schema.response?.['200'] },
+              'image/svg+xml': { schema: { type: 'string' } },
+            }
+          : undefined;
+      return [status, { headers, ...(content ? { content } : {}) }];
+    }),
+  );
+  return { 'x-contract': { ...documentation, 'x-output': output } } as unknown as FastifySchema;
 }

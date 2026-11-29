@@ -71,40 +71,28 @@ export async function generateRuntimeOpenApi(mutate?: (route: Captured) => void)
   try {
     await doc.ready();
     const document = doc.swagger();
-    for (const [path, item] of Object.entries(document.paths ?? {})) {
-      for (const [method, raw] of Object.entries(item ?? {})) {
-        const operation = raw as {
-          responses?: Record<string, { content?: unknown; headers?: object }>;
-        };
-        for (const [status, response] of Object.entries(operation.responses ?? {})) {
-          if (method === 'head' || status === '204' || status === '302') delete response.content;
-          if (status === '302') response.headers = { Location: { schema: { type: 'string' } } };
-          if (status === '429')
-            response.headers = { 'Retry-After': { schema: { type: 'string' } } };
-          const noStore =
-            path === '/{slug}' ||
-            path.startsWith('/v1/auth/api-keys') ||
-            path === '/v1/links' ||
-            (path.endsWith('/analytics') && ['200', '403', '404', '503'].includes(status)) ||
-            (path.endsWith('/qr') && status === '200');
-          if (noStore)
-            response.headers = {
-              ...response.headers,
-              'Cache-Control': { schema: { type: 'string' }, description: 'no-store' },
-            };
-          if (path.endsWith('/qr') && status === '200')
-            response.headers = {
-              ...response.headers,
-              'Content-Disposition': { schema: { type: 'string' } },
-            };
+    for (const route of routes) {
+      const path = route.url.replace(/:([A-Za-z0-9_]+)/g, '{$1}');
+      const method = route.method.toLowerCase();
+      const operation = (
+        document.paths as Record<
+          string,
+          Record<string, { responses: Record<string, { content?: unknown; headers?: object }> }>
+        >
+      )[path]![method]!;
+      const metadata = (
+        route.schema as FastifySchema & {
+          'x-output': Record<string, { headers: object; content?: unknown }>;
         }
-        if (path === '/v1/links/{id}/qr' && method === 'get' && operation.responses?.['200']) {
-          operation.responses['200'].content = {
-            'image/png': { schema: { type: 'string', format: 'binary' } },
-            'image/svg+xml': { schema: { type: 'string' } },
-          };
-        }
+      )['x-output'];
+      for (const [status, response] of Object.entries(operation.responses)) {
+        const projection = metadata[status];
+        if (projection && Object.keys(projection.headers).length)
+          response.headers = projection.headers;
+        if (projection?.content) response.content = projection.content;
+        if (method === 'head' || status === '204' || status === '302') delete response.content;
       }
+      delete (operation as unknown as Record<string, unknown>)['x-output'];
     }
     const actual = Object.entries(document.paths ?? {})
       .flatMap(([path, item]) =>

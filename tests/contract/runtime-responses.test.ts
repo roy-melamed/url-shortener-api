@@ -1,11 +1,12 @@
 import { Ajv } from 'ajv';
 import addFormats from 'ajv-formats';
 import { describe, expect, it } from 'vitest';
+import type { LightMyRequestResponse } from 'fastify';
 import { buildApp } from '../../src/app.ts';
 import { ApiKeys } from '../../src/auth/api-keys.ts';
 import { BearerAuthentication } from '../../src/auth/bearer-auth.ts';
-import { LinkCreation } from '../../src/links/create.ts';
-import type { LinkManagement } from '../../src/management/service.ts';
+import { IdempotencyBusy, LinkCreation } from '../../src/links/create.ts';
+import { LinkManagement } from '../../src/management/service.ts';
 import type { AnalyticsRead } from '../../src/analytics/read.ts';
 import type { QrService } from '../../src/qr/service.ts';
 import { RedirectService } from '../../src/redirect/service.ts';
@@ -43,8 +44,14 @@ describe('runtime responses against captured route contracts', () => {
       store: linkStore,
       publicBaseUrl: 'https://short.example.invalid',
     });
+    const realManagement = new LinkManagement(
+      {
+        query: async () => ({ rows: [] }),
+      } as never,
+      'https://short.example.invalid',
+    );
     const management = {
-      list: async () => ({ links: [{ ...baseLink, disabled: false }], nextCursor: null }),
+      list: realManagement.list.bind(realManagement),
       get: async () => ({ ...baseLink, disabled: false }),
       edit: async () => ({ ...baseLink, disabled: false }),
       setDisabled: async () => {},
@@ -98,38 +105,58 @@ describe('runtime responses against captured route contracts', () => {
       string,
       Record<
         string,
-        { responses: Record<string, { content?: Record<string, { schema: object }> }> }
+        {
+          responses: Record<
+            string,
+            { content?: Record<string, { schema: object }>; headers?: Record<string, object> }
+          >;
+          requestBody: { content: Record<string, { schema: object }> };
+          parameters: Array<{ name: string; schema: object }>;
+        }
       >
     >;
-    const json = (path: string, method: string, status: number, body: unknown) => {
+    const json = (path: string, method: string, status: number, reply: LightMyRequestResponse) => {
+      expect(reply.statusCode).toBe(status);
+      const media = reply.headers['content-type']?.split(';')[0];
+      expect(media).toBe('application/json');
       const schema =
-        paths[path]![method]!.responses[String(status)]!.content!['application/json']!.schema;
+        paths[path]![method]!.responses[String(reply.statusCode)]!.content![media!]!.schema;
       const valid = ajv.compile(schema);
-      expect(valid(body), JSON.stringify(valid.errors)).toBe(true);
+      expect(valid(reply.json()), JSON.stringify(valid.errors)).toBe(true);
+    };
+    const requestSchema = (path: string, method: string) =>
+      paths[path]![method]!.requestBody.content['application/json']!.schema;
+    const rateHeaders = (path: string, status: number, reply: LightMyRequestResponse) => {
+      const headers = paths[path]!.get!.responses[String(status)]!.headers!;
+      for (const name of ['RateLimit-Limit', 'RateLimit-Remaining', 'RateLimit-Reset']) {
+        expect(headers[name]).toBeDefined();
+        expect(reply.headers[name.toLowerCase()]).toMatch(/^\d+$/);
+      }
     };
     try {
       const health = await app.inject({ url: '/healthz' });
       expect(health.statusCode).toBe(200);
-      json('/healthz', 'get', 200, health.json());
+      json('/healthz', 'get', 200, health);
       const anonymous = await app.inject({ url: '/v1/links/not-a-uuid/analytics' });
       expect(anonymous.statusCode).toBe(401);
-      json('/v1/links/{id}/analytics', 'get', 401, anonymous.json());
+      json('/v1/links/{id}/analytics', 'get', 401, anonymous);
       const invalid = await app.inject({ url: '/v1/links/not-a-uuid/analytics', headers: auth });
       expect(invalid.statusCode).toBe(400);
-      json('/v1/links/{id}/analytics', 'get', 400, invalid.json());
+      json('/v1/links/{id}/analytics', 'get', 400, invalid);
       const counted = await app.inject({
         url: `/v1/links/${linkId}/analytics?from=2026-01-01&to=2026-01-02`,
         headers: auth,
       });
       expect(counted.statusCode).toBe(200);
-      json('/v1/links/{id}/analytics', 'get', 200, counted.json());
+      json('/v1/links/{id}/analytics', 'get', 200, counted);
+      rateHeaders('/v1/links/{id}/analytics', 200, counted);
       expect(counted.json().totalClicks).toBe('9007199254740993');
       const unpaired = await app.inject({
         url: `/v1/links/${linkId}/analytics?from=2026-01-01`,
         headers: auth,
       });
       expect(unpaired.statusCode).toBe(400);
-      json('/v1/links/{id}/analytics', 'get', 400, unpaired.json());
+      json('/v1/links/{id}/analytics', 'get', 400, unpaired);
       const oversizedRange = await app.inject({
         url: `/v1/links/${linkId}/analytics?from=2026-01-01&to=2026-02-01`,
         headers: auth,
@@ -145,7 +172,7 @@ describe('runtime responses against captured route contracts', () => {
           headers: auth,
         });
         expect(response.statusCode).toBe(status);
-        json('/v1/links/{id}/analytics', 'get', status, response.json());
+        json('/v1/links/{id}/analytics', 'get', status, response);
       }
       for (const format of ['png', 'svg'] as const) {
         const image = await app.inject({
@@ -165,7 +192,7 @@ describe('runtime responses against captured route contracts', () => {
         headers: auth,
       });
       expect(invalidQr.statusCode).toBe(400);
-      json('/v1/links/{id}/qr', 'get', 400, invalidQr.json());
+      json('/v1/links/{id}/qr', 'get', 400, invalidQr);
       const created = await app.inject({
         method: 'POST',
         url: '/v1/auth/api-keys',
@@ -173,19 +200,32 @@ describe('runtime responses against captured route contracts', () => {
         payload: { name: 'fixture' },
       });
       expect(created.statusCode).toBe(201);
-      json('/v1/auth/api-keys', 'post', 201, created.json());
+      json('/v1/auth/api-keys', 'post', 201, created);
+      for (const name of ['', '   ', 'x'.repeat(129)]) {
+        expect(ajv.validate(requestSchema('/v1/auth/api-keys', 'post'), { name })).toBe(false);
+        expect(
+          (
+            await app.inject({
+              method: 'POST',
+              url: '/v1/auth/api-keys',
+              headers: auth,
+              payload: { name },
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
       const listed = await app.inject({ url: '/v1/auth/api-keys', headers: auth });
-      json('/v1/auth/api-keys', 'get', 200, listed.json());
+      json('/v1/auth/api-keys', 'get', 200, listed);
       const apiKeyHeaders = { authorization: `Bearer ${created.json().key as string}` };
       const keyDenied = await app.inject({ url: '/v1/auth/api-keys', headers: apiKeyHeaders });
       expect(keyDenied.statusCode).toBe(401);
-      json('/v1/auth/api-keys', 'get', 401, keyDenied.json());
+      json('/v1/auth/api-keys', 'get', 401, keyDenied);
       const keyAllowed = await app.inject({
         url: `/v1/links/${linkId}/analytics`,
         headers: apiKeyHeaders,
       });
       expect(keyAllowed.statusCode).toBe(200);
-      json('/v1/links/{id}/analytics', 'get', 200, keyAllowed.json());
+      json('/v1/links/{id}/analytics', 'get', 200, keyAllowed);
       const revoked = await app.inject({
         method: 'DELETE',
         url: `/v1/auth/api-keys/${created.json().id}`,
@@ -200,27 +240,70 @@ describe('runtime responses against captured route contracts', () => {
         payload: { destinationUrl: 'https://example.invalid/' },
       });
       expect(createdLink.statusCode).toBe(201);
-      json('/v1/links', 'post', 201, createdLink.json());
+      json('/v1/links', 'post', 201, createdLink);
       const badLinkBeforeAuth = await app.inject({
         method: 'POST',
         url: '/v1/links',
         payload: { destinationUrl: 'not-a-url' },
       });
       expect(badLinkBeforeAuth.statusCode).toBe(400);
-      json('/v1/links', 'post', 400, badLinkBeforeAuth.json());
+      json('/v1/links', 'post', 400, badLinkBeforeAuth);
+      for (const destinationUrl of ['', 'not-a-url', 'ftp://example.invalid', 'x'.repeat(2049)]) {
+        for (const [method, path, url] of [
+          ['post', '/v1/links', '/v1/links'],
+          ['patch', '/v1/links/{id}', `/v1/links/${linkId}`],
+        ] as const) {
+          expect(ajv.validate(requestSchema(path, method), { destinationUrl })).toBe(false);
+          const reply = await app.inject({
+            method: method.toUpperCase() as 'POST' | 'PATCH',
+            url,
+            headers: auth,
+            payload: { destinationUrl },
+          });
+          expect(reply.statusCode).toBe(400);
+        }
+      }
+      const cursor = paths['/v1/links']!.get!.parameters.find(
+        (p: { name: string }) => p.name === 'cursor',
+      )!.schema;
+      for (const value of ['', '*', 'a'.repeat(257)]) {
+        expect(ajv.validate(cursor, value)).toBe(false);
+        expect(
+          (
+            await app.inject({
+              url: `/v1/links?cursor=${encodeURIComponent(value)}`,
+              headers: auth,
+            })
+          ).statusCode,
+        ).toBe(400);
+      }
+      const originalCreate = links.create.bind(links);
+      links.create = async () => {
+        throw new IdempotencyBusy();
+      };
+      const busy = await app.inject({
+        method: 'POST',
+        url: '/v1/links',
+        headers: { ...auth, 'idempotency-key': 'busy' },
+        payload: { destinationUrl: 'https://example.invalid/' },
+      });
+      links.create = originalCreate;
+      json('/v1/links', 'post', 409, busy);
+      expect(busy.headers['retry-after']).toBe('1');
+      expect(paths['/v1/links']!.post!.responses['409']!.headers!['Retry-After']).toBeDefined();
       const listing = await app.inject({ url: '/v1/links?pageSize=5', headers: auth });
       expect(listing.statusCode).toBe(200);
       expect(listing.headers['cache-control']).toBe('no-store');
-      json('/v1/links', 'get', 200, listing.json());
+      json('/v1/links', 'get', 200, listing);
       const fetched = await app.inject({ url: `/v1/links/${linkId}`, headers: auth });
-      json('/v1/links/{id}', 'get', 200, fetched.json());
+      json('/v1/links/{id}', 'get', 200, fetched);
       const edited = await app.inject({
         method: 'PATCH',
         url: `/v1/links/${linkId}`,
         headers: auth,
         payload: { destinationUrl: 'https://example.invalid/' },
       });
-      json('/v1/links/{id}', 'patch', 200, edited.json());
+      json('/v1/links/{id}', 'patch', 200, edited);
       for (const response of [
         await app.inject({
           method: 'PUT',
@@ -239,6 +322,10 @@ describe('runtime responses against captured route contracts', () => {
         expect(response.headers.location).toBe('https://example.invalid/');
         expect(response.body).toBe('');
       }
+      const headDenied = await app.inject({ method: 'HEAD', url: `/v1/links/${linkId}/analytics` });
+      expect(headDenied.statusCode).toBe(401);
+      expect(headDenied.body).toBe('');
+      expect(paths['/v1/links/{id}/analytics']!.head!.responses['401']!.content).toBeUndefined();
       const headHealth = await app.inject({ method: 'HEAD', url: '/healthz' });
       expect(headHealth.statusCode).toBe(200);
       expect(headHealth.body).toBe('');
@@ -249,7 +336,7 @@ describe('runtime responses against captured route contracts', () => {
       ] as const) {
         const response = await app.inject({ url: `/${slug}` });
         expect(response.statusCode).toBe(status);
-        json('/{slug}', 'get', status, response.json());
+        json('/{slug}', 'get', status, response);
       }
       while (limiter.storedRequestCount < 101) {
         // One API-key request has its own quota; fill only the user quota.
@@ -259,7 +346,11 @@ describe('runtime responses against captured route contracts', () => {
       const throttled = await app.inject({ url: `/v1/links/${linkId}/analytics`, headers: auth });
       expect(throttled.statusCode).toBe(429);
       expect(throttled.headers['retry-after']).toBeDefined();
-      json('/v1/links/{id}/analytics', 'get', 429, throttled.json());
+      rateHeaders('/v1/links/{id}/analytics', 429, throttled);
+      expect(
+        paths['/v1/links/{id}/analytics']!.get!.responses['429']!.headers!['Retry-After'],
+      ).toBeDefined();
+      json('/v1/links/{id}/analytics', 'get', 429, throttled);
     } finally {
       await app.close();
     }

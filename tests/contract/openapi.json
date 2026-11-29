@@ -82,7 +82,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "401": {
@@ -139,7 +142,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
@@ -196,7 +202,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
@@ -253,7 +262,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -265,25 +277,37 @@
           "200": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "401": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -296,7 +320,9 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "properties": { "name": { "maxLength": 128, "minLength": 1, "type": "string" } },
+                "properties": {
+                  "name": { "maxLength": 128, "minLength": 1, "pattern": "\\S", "type": "string" }
+                },
                 "required": ["name"],
                 "type": "object"
               }
@@ -338,7 +364,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "400": {
@@ -395,7 +424,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "401": {
@@ -452,7 +484,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "413": {
@@ -509,7 +544,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "415": {
@@ -566,7 +604,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
@@ -623,7 +664,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
@@ -680,7 +724,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -706,7 +753,10 @@
           "204": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "400": {
@@ -763,7 +813,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "401": {
@@ -820,7 +873,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "404": {
@@ -877,7 +933,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
@@ -934,7 +993,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
@@ -991,7 +1053,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -1001,7 +1066,18 @@
     "/v1/links": {
       "get": {
         "parameters": [
-          { "in": "query", "name": "cursor", "required": false, "schema": { "type": "string" } },
+          {
+            "description": "Base64url encoded cursor containing a valid timestamp and canonical UUID.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "pageSize",
@@ -1058,7 +1134,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "400": {
@@ -1115,7 +1206,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "401": {
@@ -1172,7 +1278,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "429": {
@@ -1229,8 +1350,26 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
-              "Retry-After": { "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
@@ -1287,7 +1426,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
@@ -1344,7 +1498,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -1352,7 +1521,18 @@
       },
       "head": {
         "parameters": [
-          { "in": "query", "name": "cursor", "required": false, "schema": { "type": "string" } },
+          {
+            "description": "Base64url encoded cursor containing a valid timestamp and canonical UUID.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "pageSize",
@@ -1364,38 +1544,131 @@
           "200": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "400": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "401": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "429": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
-              "Retry-After": { "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -1416,7 +1689,13 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "destinationUrl": { "maxLength": 2048, "type": "string" },
+                  "destinationUrl": {
+                    "description": "HTTP(S) URL with hostname; runtime parses with WHATWG URL and rejects surrounding whitespace and control characters.",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "pattern": "^[hH][tT][tT][pP][sS]?://",
+                    "type": "string"
+                  },
                   "expiresAt": { "format": "date-time", "nullable": true, "type": "string" },
                   "slug": {
                     "maxLength": 50,
@@ -1464,7 +1743,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "400": {
@@ -1521,7 +1815,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "401": {
@@ -1578,7 +1887,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "403": {
@@ -1635,7 +1959,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "409": {
@@ -1692,7 +2031,26 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "413": {
@@ -1749,7 +2107,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "415": {
@@ -1806,7 +2179,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "429": {
@@ -1863,8 +2251,26 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
-              "Retry-After": { "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
@@ -1921,7 +2327,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
@@ -1978,7 +2399,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -2000,7 +2436,23 @@
           }
         ],
         "responses": {
-          "204": { "description": "Default Response" },
+          "204": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
           "400": {
             "content": {
               "application/json": {
@@ -2053,7 +2505,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "401": {
             "content": {
@@ -2107,7 +2573,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "403": {
             "content": {
@@ -2161,7 +2641,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "404": {
             "content": {
@@ -2215,7 +2709,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "429": {
             "content": {
@@ -2270,7 +2778,24 @@
               }
             },
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "500": {
             "content": {
@@ -2324,7 +2849,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "503": {
             "content": {
@@ -2378,7 +2917,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
@@ -2428,7 +2981,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "400": {
             "content": {
@@ -2482,7 +3049,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "401": {
             "content": {
@@ -2536,7 +3117,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "403": {
             "content": {
@@ -2590,7 +3185,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "404": {
             "content": {
@@ -2644,7 +3253,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "429": {
             "content": {
@@ -2699,7 +3322,24 @@
               }
             },
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "500": {
             "content": {
@@ -2753,7 +3393,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "503": {
             "content": {
@@ -2807,7 +3461,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
@@ -2826,17 +3494,146 @@
           }
         ],
         "responses": {
-          "200": { "description": "Default Response" },
-          "400": { "description": "Default Response" },
-          "401": { "description": "Default Response" },
-          "403": { "description": "Default Response" },
-          "404": { "description": "Default Response" },
+          "200": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
           "429": {
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
-          "500": { "description": "Default Response" },
-          "503": { "description": "Default Response" }
+          "500": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "503": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
       },
@@ -2859,7 +3656,13 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
-                  "destinationUrl": { "maxLength": 2048, "minLength": 1, "type": "string" }
+                  "destinationUrl": {
+                    "description": "HTTP(S) URL with hostname; runtime parses with WHATWG URL and rejects surrounding whitespace and control characters.",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "pattern": "^[hH][tT][tT][pP][sS]?://",
+                    "type": "string"
+                  }
                 },
                 "required": ["destinationUrl"],
                 "type": "object"
@@ -2900,7 +3703,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "400": {
             "content": {
@@ -2954,7 +3771,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "401": {
             "content": {
@@ -3008,7 +3839,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "403": {
             "content": {
@@ -3062,7 +3907,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "404": {
             "content": {
@@ -3116,7 +3975,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "413": {
             "content": {
@@ -3170,7 +4043,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "415": {
             "content": {
@@ -3224,7 +4111,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "429": {
             "content": {
@@ -3279,7 +4180,24 @@
               }
             },
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "500": {
             "content": {
@@ -3333,7 +4251,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "503": {
             "content": {
@@ -3387,7 +4319,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
@@ -3461,7 +4407,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "400": {
@@ -3516,7 +4477,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "401": {
             "content": {
@@ -3570,7 +4545,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "403": {
             "content": {
@@ -3626,7 +4615,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "404": {
@@ -3683,7 +4687,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "429": {
@@ -3739,7 +4758,24 @@
               }
             },
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "500": {
             "content": {
@@ -3793,7 +4829,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "503": {
             "content": {
@@ -3849,7 +4899,22 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -3885,32 +4950,157 @@
           "200": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
-          "400": { "description": "Default Response" },
-          "401": { "description": "Default Response" },
+          "400": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
           "403": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "404": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "429": {
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
-          "500": { "description": "Default Response" },
+          "500": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
           "503": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           }
         },
@@ -3945,7 +5135,23 @@
           "required": true
         },
         "responses": {
-          "204": { "description": "Default Response" },
+          "204": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
           "400": {
             "content": {
               "application/json": {
@@ -3998,7 +5204,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "401": {
             "content": {
@@ -4052,7 +5272,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "403": {
             "content": {
@@ -4106,7 +5340,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "404": {
             "content": {
@@ -4160,7 +5408,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "413": {
             "content": {
@@ -4214,7 +5476,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "415": {
             "content": {
@@ -4268,7 +5544,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "429": {
             "content": {
@@ -4323,7 +5613,24 @@
               }
             },
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "500": {
             "content": {
@@ -4377,7 +5684,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "503": {
             "content": {
@@ -4431,7 +5752,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
@@ -4465,8 +5800,23 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
-              "Content-Disposition": { "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "Content-Disposition": { "schema": { "type": "string" } },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "400": {
@@ -4521,7 +5871,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "401": {
             "content": {
@@ -4575,7 +5939,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "403": {
             "content": {
@@ -4629,7 +6007,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "404": {
             "content": {
@@ -4683,7 +6075,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "429": {
             "content": {
@@ -4738,7 +6144,24 @@
               }
             },
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "500": {
             "content": {
@@ -4792,7 +6215,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           },
           "503": {
             "content": {
@@ -4846,7 +6283,21 @@
                 }
               }
             },
-            "description": "Default Response"
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
           }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
@@ -4874,20 +6325,148 @@
           "200": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
-              "Content-Disposition": { "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
+              "Content-Disposition": { "schema": { "type": "string" } },
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
             }
           },
-          "400": { "description": "Default Response" },
-          "401": { "description": "Default Response" },
-          "403": { "description": "Default Response" },
-          "404": { "description": "Default Response" },
+          "400": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
           "429": {
             "description": "Default Response",
-            "headers": { "Retry-After": { "schema": { "type": "string" } } }
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "Retry-After": {
+                "description": "Present when retry is advised.",
+                "schema": { "type": "string" }
+              }
+            }
           },
-          "500": { "description": "Default Response" },
-          "503": { "description": "Default Response" }
+          "500": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          },
+          "503": {
+            "description": "Default Response",
+            "headers": {
+              "RateLimit-Limit": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Remaining": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              },
+              "RateLimit-Reset": {
+                "description": "Present when the authenticated limiter is reached.",
+                "schema": { "type": "string" }
+              }
+            }
+          }
         },
         "security": [{ "jwtBearer": [] }, { "apiKeyBearer": [] }]
       }
@@ -4901,7 +6480,10 @@
           "302": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
               "Location": { "schema": { "type": "string" } }
             }
           },
@@ -4959,7 +6541,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "410": {
@@ -5016,7 +6601,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
@@ -5073,7 +6661,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
@@ -5130,7 +6721,10 @@
             },
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           }
         }
@@ -5143,32 +6737,47 @@
           "302": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } },
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              },
               "Location": { "schema": { "type": "string" } }
             }
           },
           "404": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "410": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "500": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           },
           "503": {
             "description": "Default Response",
             "headers": {
-              "Cache-Control": { "description": "no-store", "schema": { "type": "string" } }
+              "Cache-Control": {
+                "description": "no-store when applied by the route.",
+                "schema": { "type": "string" }
+              }
             }
           }
         }
