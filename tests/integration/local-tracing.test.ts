@@ -196,6 +196,7 @@ describe('local injected OpenTelemetry spans', () => {
       expect([...capture.endCalls.values()]).toEqual(Array(9).fill(1));
       expect(capture.dropped()).toBe(0);
       const health = capture.spans[0]!;
+      expect(health.resource.attributes).toEqual({});
       expect(health.spanContext().traceId).not.toBe('ffffffffffffffffffffffffffffffff');
       expect(health.attributes).toEqual({
         'http.route': '/healthz',
