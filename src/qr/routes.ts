@@ -5,6 +5,7 @@ import { AppError } from '../platform/errors.ts';
 import { enforceRequestLimit } from '../platform/request-limit-hook.ts';
 import type { InProcessRequestLimiter } from '../platform/request-limiter.ts';
 import type { QrService } from './service.ts';
+import { contractSchema, routeSchemas } from '../contracts/route-schemas.ts';
 
 export function registerQrRoutes(
   app: FastifyInstance,
@@ -15,6 +16,7 @@ export function registerQrRoutes(
   app.get<{ Params: { id: string }; Querystring: Record<string, unknown> }>(
     '/v1/links/:id/qr',
     {
+      schema: contractSchema(routeSchemas.qr),
       preHandler: [
         auth.authenticate,
         async (request, reply) => {

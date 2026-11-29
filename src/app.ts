@@ -49,6 +49,7 @@ import { registerRedirectRoutes } from './redirect/routes.ts';
 import { redirectObservation } from './redirect/diagnostics.ts';
 import type { QrService } from './qr/service.ts';
 import { registerQrRoutes } from './qr/routes.ts';
+import { contractSchema, routeSchemas } from './contracts/route-schemas.ts';
 import type { InProcessRequestLimiter } from './platform/request-limiter.ts';
 import { processRequestLimiter } from './platform/process-request-limiter.ts';
 import {
@@ -73,6 +74,8 @@ export interface BuildAppOptions {
   qr?: QrService;
   /** Explicit process-owned shared override for tests/custom composition. */
   requestLimiter?: InProcessRequestLimiter;
+  /** Optional offline instrumentation, installed before route registration. */
+  instrument?: (app: FastifyInstance) => void;
 }
 
 interface MappedError {
@@ -146,6 +149,7 @@ export function buildApp({
   redirect,
   qr,
   requestLimiter = processRequestLimiter,
+  instrument,
 }: BuildAppOptions): FastifyInstance {
   if (links && !bearerAuth)
     throw new Error('Link creation requires trusted bearer authentication.');
@@ -237,6 +241,7 @@ export function buildApp({
       reply.raw.end(body);
     },
   });
+  instrument?.(app);
 
   // ONE canonical completion, independent of diagnostic level/child bindings.
   app.addHook('onResponse', async (request, reply) => {
@@ -278,7 +283,9 @@ export function buildApp({
 
   // Liveness — no dependency checks (FR-10.2, design §3.3/§8.5). Readiness
   // (`/readyz`, DB `SELECT 1`) lands with the DB pool ticket.
-  app.get('/healthz', async () => ({ status: 'ok' }));
+  app.get('/healthz', { schema: contractSchema(routeSchemas.health) }, async () => ({
+    status: 'ok',
+  }));
 
   if (accounts) registerPasswordAccountRoutes(app, accounts);
   if (bearerAuth) registerApiKeyRoutes(app, bearerAuth.authentication, bearerAuth.apiKeys);

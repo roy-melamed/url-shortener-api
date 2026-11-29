@@ -4,6 +4,7 @@ import type { InProcessRequestLimiter } from '../platform/request-limiter.ts';
 import { enforceRequestLimit } from '../platform/request-limit-hook.ts';
 import type { LinkCreation } from './create.ts';
 import { AppError } from '../platform/errors.ts';
+import { contractSchema, routeSchemas } from '../contracts/route-schemas.ts';
 
 export function registerLinkCreation(
   app: FastifyInstance,
@@ -18,6 +19,7 @@ export function registerLinkCreation(
     '/v1/links',
     {
       bodyLimit: 16_384,
+      schema: contractSchema(routeSchemas.linkCreate),
       preHandler: [
         async (request) => {
           if (
