@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../src/app.ts';
 import { loadConfig } from '../../src/platform/config.ts';
-import { InMemoryLocalMetrics, LocalMetricReporter } from '../../src/platform/local-metrics.ts';
+import {
+  InMemoryLocalMetrics,
+  LocalMetricReporter,
+  type LocalMetricSink,
+} from '../../src/platform/local-metrics.ts';
 import { RedirectService } from '../../src/redirect/service.ts';
 import { buildRuntimeApp } from '../../src/platform/http-runtime.ts';
 import { runtimeFixtureEnvironment } from '../helpers/http-runtime-environment.ts';
@@ -96,14 +100,126 @@ describe('local HTTP and redirect metric emission', () => {
         'unknown:miss': 1,
         'unknown:hit': 1,
       });
+      const series = (route: string, status: string) =>
+        snapshot.breakdown.find((item) => item.route === route && item.status === status)!;
+      expect(series('/:slug', '3xx').requests).toBe(2);
+      expect(series('/:slug', '4xx').requests).toBe(2);
+      expect(series('/:slug', '4xx').requestsPerSecond).toBe(1);
+      expect(series('other', '5xx').requests).toBe(1);
+      expect(series('other', '5xx').requestsPerSecond).toBe(0.5);
+      for (const item of snapshot.breakdown)
+        expect(item.histogram.reduce((sum, bucket) => sum + bucket.count, 0)).toBe(item.requests);
       expect(JSON.stringify(snapshot)).not.toMatch(
         /private|Fixture|Missing|192\.0\.2\.10|example\.invalid/,
       );
       expect(metrics.failureCount()).toBe(0);
       expect(sink.drain(2).requests).toBe(0);
+      expect(sink.drain(2).breakdown).toEqual([]);
     } finally {
       await app.close();
     }
+  });
+
+  it('rejects async sink types and quarantines a rejected unexpected promise without changing replies', async () => {
+    const output = vi.spyOn(process.stdout, 'write');
+    // @ts-expect-error Async sinks are not assignable to the synchronous boundary.
+    const compileTimeCheck: LocalMetricSink = { observe: async () => {} };
+    let calls = 0;
+    const broken = {
+      observe: () => {
+        calls++;
+        return Promise.reject(new Error('private-async-error'));
+      },
+    } as unknown as LocalMetricSink;
+    const metrics = new LocalMetricReporter(broken);
+    const app = buildApp({
+      config: loadConfig({ DATABASE_URL: 'fixture-only', LOG_LEVEL: 'silent' }),
+      metrics,
+    });
+    try {
+      void compileTimeCheck;
+      const first = await app.inject({ url: '/healthz' });
+      const second = await app.inject({ url: '/healthz' });
+      expect(first.statusCode).toBe(200);
+      expect(second.statusCode).toBe(200);
+      expect(first.body + second.body).not.toContain('private-async-error');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(calls).toBe(1);
+      expect(metrics.failureCount()).toBe(2);
+      expect(output.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain(
+        'private-async-error',
+      );
+    } finally {
+      await app.close();
+      output.mockRestore();
+    }
+  });
+
+  it('quarantines an unexpected rejecting thenable without retry or error leakage', async () => {
+    let calls = 0;
+    const sink = {
+      observe: () => {
+        calls++;
+        return {
+          then: (_resolve: unknown, reject: (error: Error) => void) =>
+            reject(new Error('private-thenable')),
+        };
+      },
+    } as unknown as LocalMetricSink;
+    const reporter = new LocalMetricReporter(sink);
+    reporter.record('/healthz', 200, 1, undefined);
+    reporter.record('/healthz', 200, 1, undefined);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(calls).toBe(1);
+    expect(reporter.failureCount()).toBe(2);
+  });
+
+  it('preserves exact histogram boundaries, finite status labels, saturation and interval reset', () => {
+    const sink = new InMemoryLocalMetrics();
+    const reporter = new LocalMetricReporter(sink);
+    for (const duration of [
+      0, 1, 1.001, 5, 5.001, 25, 25.001, 100, 100.001, 500, 500.001, 1000, 1000.001,
+    ])
+      reporter.record('/healthz', 404, duration, undefined);
+    reporter.record('/healthz', 503, 5, undefined);
+    const first = sink.drain(2);
+    const client = first.breakdown.find(
+      (item) => item.route === '/healthz' && item.status === '4xx',
+    )!;
+    const server = first.breakdown.find(
+      (item) => item.route === '/healthz' && item.status === '5xx',
+    )!;
+    expect(client.histogram.map((bucket) => bucket.count)).toEqual([2, 2, 2, 2, 2, 2, 1]);
+    expect(client.requests).toBe(13);
+    expect(client.requestsPerSecond).toBe(6.5);
+    expect(server.histogram.map((bucket) => bucket.count)).toEqual([0, 1, 0, 0, 0, 0, 0]);
+    expect(server.requestsPerSecond).toBe(0.5);
+    expect(sink.drain(1).breakdown).toEqual([]);
+    reporter.record('/healthz', 503, 0, undefined);
+    const internals = sink as unknown as {
+      total: number;
+      errors: number;
+      histogram: number[];
+      routeCounts: Map<string, number>;
+      breakdown: Map<string, { requests: number; histogram: number[] }>;
+    };
+    internals.total = Number.MAX_SAFE_INTEGER - 1;
+    internals.errors = Number.MAX_SAFE_INTEGER - 1;
+    internals.histogram[0] = Number.MAX_SAFE_INTEGER - 1;
+    internals.routeCounts.set('/healthz', Number.MAX_SAFE_INTEGER - 1);
+    const cell = internals.breakdown.get('/healthz|5xx')!;
+    cell.requests = Number.MAX_SAFE_INTEGER - 1;
+    cell.histogram[0] = Number.MAX_SAFE_INTEGER - 1;
+    reporter.record('/healthz', 503, 0, undefined);
+    reporter.record('/healthz', 503, 0, undefined);
+    const saturated = sink.drain(Number.MIN_VALUE);
+    expect(saturated.requests).toBe(Number.MAX_SAFE_INTEGER);
+    expect(saturated.errors).toBe(Number.MAX_SAFE_INTEGER);
+    expect(saturated.routes['/healthz']).toBe(Number.MAX_SAFE_INTEGER);
+    expect(saturated.breakdown[0]!.requests).toBe(Number.MAX_SAFE_INTEGER);
+    expect(saturated.breakdown[0]!.histogram[0]!.count).toBe(Number.MAX_SAFE_INTEGER);
+    expect(Number.isFinite(saturated.requestsPerSecond)).toBe(true);
+    expect(Number.isFinite(saturated.breakdown[0]!.requestsPerSecond)).toBe(true);
   });
 
   it('isolates failing sinks and retains a bounded failure count', async () => {
