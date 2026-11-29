@@ -175,6 +175,12 @@ export function buildApp({
   const emitCompletion = requestCompletionEmitter(baseLogger as AppLogger);
   const errors = new WeakMap<object, MappedError['code']>();
   const completed = new WeakSet<object>();
+  const watchTraceClose = (request: FastifyRequest, reply: FastifyReply) => {
+    if (!tracing) return;
+    reply.raw.once('close', () => {
+      if (!reply.raw.writableFinished) tracing.end(request, 0);
+    });
+  };
   const complete = (
     request: FastifyRequest,
     reply: FastifyReply,
@@ -239,6 +245,7 @@ export function buildApp({
     frameworkErrors(error, request, reply) {
       const started = performance.now();
       tracing?.start(request, undefined, request.method);
+      watchTraceClose(request, reply);
       const rejected =
         error.code === 'FST_ERR_BAD_URL' || error.code === 'FST_ERR_MAX_PARAM_LENGTH';
       const status = rejected ? (error.code === 'FST_ERR_BAD_URL' ? 400 : 414) : 500;
@@ -263,8 +270,9 @@ export function buildApp({
   instrument?.(app);
 
   if (tracing)
-    app.addHook('onRequest', async (request) => {
+    app.addHook('onRequest', async (request, reply) => {
       tracing.start(request, request.routeOptions?.url, request.method);
+      watchTraceClose(request, reply);
     });
 
   // ONE canonical completion, independent of diagnostic level/child bindings.

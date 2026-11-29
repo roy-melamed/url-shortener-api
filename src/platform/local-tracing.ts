@@ -85,7 +85,7 @@ export class LocalTracing {
     } catch {
       this.failed();
     }
-    this.finish(span, status >= 500 ? 2 : status >= 400 ? 0 : 1);
+    this.finish(span, status === 0 || status >= 500 ? 2 : status >= 400 ? 0 : 1);
   }
   private finish(span: Span, code: 0 | 1 | 2): void {
     try {

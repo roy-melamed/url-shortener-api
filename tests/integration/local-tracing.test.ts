@@ -9,6 +9,8 @@ import { LocalTracing } from '../../src/platform/local-tracing.ts';
 import { DatabaseReadiness } from '../../src/platform/readiness.ts';
 import { buildRuntimeApp } from '../../src/platform/http-runtime.ts';
 import { runtimeFixtureEnvironment } from '../helpers/http-runtime-environment.ts';
+import { createLogger } from '../../src/platform/logger.ts';
+import { LocalMetricReporter } from '../../src/platform/local-metrics.ts';
 
 function collector(cap: number) {
   const spans: ReadableSpan[] = [];
@@ -44,6 +46,94 @@ const config = () => loadConfig({ DATABASE_URL: 'fixture-only', LOG_LEVEL: 'sile
 const stamp = (value: [number, number]) => BigInt(value[0]) * 1_000_000_000n + BigInt(value[1]);
 
 describe('local injected OpenTelemetry spans', () => {
+  it('ends on synthetic premature close without producing a completion, and finish stays idempotent', async () => {
+    const capture = collector(4);
+    const lines: string[] = [];
+    const observe = vi.fn(() => undefined);
+    const cfg = config();
+    const logger = createLogger(cfg, {
+      destination: {
+        write: (line: string) => {
+          lines.push(line);
+        },
+      },
+    });
+    const app = buildApp({
+      config: cfg,
+      logger,
+      tracing: capture.tracer,
+      metrics: new LocalMetricReporter({ observe }),
+    });
+    app.get('/synthetic-close', async (_request, reply) => {
+      reply.raw.emit('close');
+      await new Promise(() => {});
+    });
+    try {
+      await expect(app.inject({ url: '/synthetic-close?secret=private' })).rejects.toThrow(
+        'response destroyed before completion',
+      );
+      expect(capture.spans).toHaveLength(1);
+      expect([...capture.endCalls.values()]).toEqual([1]);
+      expect(capture.spans[0]!.status.code).toBe(SpanStatusCode.ERROR);
+      expect(capture.spans[0]!.attributes).toEqual({
+        'http.route': 'other',
+        'http.method': 'GET',
+        'http.status_class': 'other',
+      });
+      expect(lines).toHaveLength(0);
+      expect(observe).not.toHaveBeenCalled();
+      expect(lines.join('')).not.toMatch(/secret|private/);
+      const normal = await app.inject({ url: '/healthz' });
+      expect(normal.statusCode).toBe(200);
+      expect(capture.spans).toHaveLength(2);
+      expect([...capture.endCalls.values()]).toEqual([1, 1]);
+      expect(capture.spans[1]!.attributes['http.status_class']).toBe('2xx');
+      expect(lines).toHaveLength(1);
+      expect(observe).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+      await capture.provider.shutdown();
+    }
+  });
+
+  it('finishes early router-error tracing exactly once without exposing the raw URL', async () => {
+    const capture = collector(4);
+    const lines: string[] = [];
+    const observe = vi.fn(() => undefined);
+    const cfg = config();
+    const logger = createLogger(cfg, {
+      destination: {
+        write: (line: string) => {
+          lines.push(line);
+        },
+      },
+    });
+    const app = buildApp({
+      config: cfg,
+      logger,
+      tracing: capture.tracer,
+      metrics: new LocalMetricReporter({ observe }),
+    });
+    try {
+      const response = await app.inject({ url: '/%c0?private=secret' });
+      expect(response.statusCode).toBe(400);
+      expect(capture.spans).toHaveLength(1);
+      expect([...capture.endCalls.values()]).toEqual([1]);
+      expect(capture.spans[0]!.attributes).toEqual({
+        'http.route': 'other',
+        'http.method': 'GET',
+        'http.status_class': '4xx',
+      });
+      expect(lines).toHaveLength(1);
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(capture.spans[0]!.attributes) + lines.join('')).not.toMatch(
+        /private|secret|%c0/,
+      );
+    } finally {
+      await app.close();
+      await capture.provider.shutdown();
+    }
+  });
   it('observes actual HTTP and readiness parent/child duration, deadline, failure and recovery', async () => {
     const capture = collector(16);
     let mode: 'ready' | 'failed' | 'timeout' = 'ready';
