@@ -30,8 +30,9 @@ proof and complete manifest; **main need not be a literal ancestor of stage**
 is unavailable, the adapter must raise a hold, not fabricate an attestation.
 This repository does not provide or certify that production adapter.
 
-`register` binds each issue's observed Evidence Review epoch, evidence
-digest and authoritative evidence revision while it is still in that status,
+`register` requires an affirmative adapter-observed link from each issue's
+Evidence Review epoch, evidence digest and authoritative evidence revision to
+the exact canonical candidate and Pam digest while still in that status,
 before any matching approval. The
 SQLite uniqueness constraint prevents a competing candidate for that
 issue/epoch. The candidate digest covers the canonical manifest including Pam's
@@ -39,15 +40,20 @@ exact-candidate PASS. `scan` pages all allowlisted ticket histories into memory,
 rejects malformed, repeated or incomplete pages and commits events and
 watermark atomically. It overlaps the persisted watermark, rejects stable ID
 conflicts and never advances after a partial scan. `Retryable(seconds)` records
-a bounded attempt and earliest next scan; callers must respect the persisted
-Retry-After minimum and use a trusted clock. Exhaustion, malformed retry
+a bounded attempt and earliest next scan using an injected trusted clock at
+failure receipt, not the earlier scan bound; callers must respect the persisted
+Retry-After minimum. Exhaustion, malformed retry
 metadata or stale concurrent scans hold; there is no hidden sleep or polling
 loop. Event `10694` is bootstrap-consumed, never an approval for a new handoff.
 
 `claim` requires a complete candidate-specific scan through the current instant,
 fresh independent adapter observations for every ticket and exact configured
-Roy account/status IDs, a post-binding, post-cutoff latest matching event and
-unchanged evidence, manifest, main and source ref. It reserves one UTC window
+Roy account/status IDs, a post-binding, post-cutoff latest matching event,
+affirmative adapter verification linking that exact event and epoch to the
+manifest and Pam digest, and unchanged evidence, manifest, main and source ref.
+The ledger's monotonic revision fences bindings and completed scans (including
+same-bound rescans and shared-ticket history) against concurrent claim commits.
+It reserves one UTC window
 and one candidate in a transaction, incrementing a durable fence. No outside
 window catch-up or duplicate candidate/window claim is allowed. The returned
 stable ID, manifest, event IDs and fence are the only queue handoff intent;

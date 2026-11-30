@@ -1,4 +1,5 @@
 import importlib.util
+import copy
 from pathlib import Path
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -43,9 +44,19 @@ class Source:
         self.receipt_ok = True
         self.event_time = APPROVED
         self.latest_through = NOW
+        self.now = NOW
+        self.failure_received_at = None
+        self.candidate = core.digest(MANIFEST)
+        self.proof_changes = {}
+        self.proof_remove = None
+        self.observation_changes = {}
+        self.on_binding = None
+        self.attestation_changes = {}
+        self.epoch = "epoch"
 
     def attest(self, m):
-        return {
+        self.candidate = core.digest(m)
+        result = {
             "repository": m["repository"], "project": m["project"], "ref": m["ref"],
             "sha": m["sha"], "tree": m["tree"], "main": m["main"],
             "tickets": m["tickets"], "commits": [] if self.invalid_attestation else m["commits"],
@@ -53,19 +64,25 @@ class Source:
             "immutable_ref": True, "baseline_content_included": True, "complete_net_new": True,
             "pam_evidence_digest": m["pam"]["digest"],
         }
+        result.update(self.attestation_changes)
+        return result
 
     def observe(self, issue):
-        base = {"issue": issue, "status": self.status, "epoch": "epoch",
+        base = {"issue": issue, "status": self.status, "epoch": self.epoch,
                 "evidence_digest": self.evidence, "evidence_revision": self.revision,
-                "conflicting_binding": issue == self.bad_issue}
+                "conflicting_binding": issue == self.bad_issue, "candidate": self.candidate,
+                "pam_digest": DIGEST, "binding_verified": True}
         if self.status == "ev":
             base["evidence_at"] = BOUND
         else:
             base.update(revoked=self.revoked, latest_event=self.latest, history_complete_through=self.latest_through)
+        base.update(self.observation_changes)
         return base
 
     def history_page(self, issue, lower, upper, cursor):
         if self.page_mode == "failure":
+            if self.failure_received_at is not None:
+                self.now = self.failure_received_at
             raise core.Retryable(60)
         if self.page_mode == "partial":
             return {"events": [], "next": "same", "complete": False}
@@ -81,7 +98,22 @@ class Source:
             e["from"] = "other"
         if self.page_mode == "consumed":
             e["id"] = "10694"
-        return {"events": [e], "next": None, "complete": True}
+        events = [e]
+        if self.page_mode == "revoked-event":
+            events = [{"id": "revocation", "issue": issue, "from": "approved",
+                       "to": "ev", "actor": "another-id", "at": "2026-11-30T11:59:00Z"}]
+        return {"events": events, "next": None, "complete": True}
+
+    def approval_binding(self, issue, event_id):
+        if self.on_binding:
+            self.on_binding(issue)
+        proof = {"issue": issue, "event_id": event_id, "candidate": self.candidate,
+                 "epoch": "epoch", "evidence_digest": self.evidence,
+                 "evidence_revision": self.revision, "pam_digest": DIGEST, "verified": True}
+        proof.update(self.proof_changes)
+        if self.proof_remove:
+            proof.pop(self.proof_remove)
+        return proof
 
     def verify_receipt(self, handoff, candidate, receipt):
         return self.receipt_ok and receipt == "verified-queue-receipt"
@@ -93,7 +125,7 @@ class CoreTests(unittest.TestCase):
         self.path = Path(self.temp.name) / "ledger.sqlite"
         self.source = Source()
         core.create_ledger(self.path, CONFIG)
-        self.engine = core.Core(self.path, CONFIG, self.source, enabled=True)
+        self.engine = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
         self.bindings = {x: {"epoch": "epoch", "evidence_digest": DIGEST,
                              "evidence_revision": "evidence-revision-1", "evidence_at": BOUND}
                          for x in MANIFEST["tickets"]}
@@ -119,7 +151,7 @@ class CoreTests(unittest.TestCase):
         corrupt = self.path.parent / "corrupt"
         corrupt.write_text("not sqlite")
         with self.assertRaisesRegex(core.Hold, "ledger-corrupt"):
-            core.Core(corrupt, CONFIG, self.source, enabled=True)
+            core.Core(corrupt, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
 
     def test_exact_binding_and_attestation_are_required(self):
         self.source.invalid_attestation = True
@@ -142,7 +174,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(claim["events"], {"T-1": "event", "T-2": "event"})
         self.engine.mark_ambiguous(claim["id"], claim["fence"])
         self.engine.close()
-        self.engine = core.Core(self.path, CONFIG, self.source, enabled=True)
+        self.engine = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
         self.assertEqual(self.engine.inspect_handoff(claim["id"])["state"], "ambiguous")
         with self.assertRaisesRegex(core.Hold, "window-already-claimed-reconcile"):
             self.engine.claim(candidate, NOW)
@@ -164,7 +196,7 @@ class CoreTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as tmp:
                     path = Path(tmp) / "db"
                     core.create_ledger(path, CONFIG)
-                    e = core.Core(path, CONFIG, self.source, enabled=True)
+                    e = core.Core(path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
                     self.source.status = "ev"
                     c = e.register(MANIFEST, self.bindings, BOUND)
                     self.source.status = "approved"
@@ -181,14 +213,16 @@ class CoreTests(unittest.TestCase):
     def test_page_failure_no_watermark_and_retry_after(self):
         candidate = self.register()
         self.source.page_mode = "failure"
+        self.source.now = APPROVED
         with self.assertRaisesRegex(core.Hold, "retry-deferred"):
             self.engine.scan(candidate, APPROVED)
         self.assertEqual(self.engine.db.execute("SELECT watermark FROM metadata").fetchone()[0], CUTOFF)
         self.engine.close()
-        self.engine = core.Core(self.path, CONFIG, self.source, enabled=True)
+        self.engine = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
         self.source.page_mode = "ok"
         with self.assertRaisesRegex(core.Hold, "retry-after-not-elapsed"):
             self.engine.scan(candidate, APPROVED)
+        self.source.now = NOW
         self.engine.scan(candidate, NOW)
         self.assertEqual(self.engine.db.execute("SELECT watermark FROM metadata").fetchone()[0], NOW)
 
@@ -204,7 +238,7 @@ class CoreTests(unittest.TestCase):
     def test_concurrent_claim_only_one_succeeds(self):
         candidate = self.ready()
         def try_claim():
-            engine = core.Core(self.path, CONFIG, self.source, enabled=True)
+            engine = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
             try:
                 return engine.claim(candidate, NOW)["id"]
             except core.Hold:
@@ -263,12 +297,15 @@ class CoreTests(unittest.TestCase):
     def test_retry_exhaustion_survives_restart(self):
         candidate = self.register()
         self.source.page_mode = "failure"
+        self.source.now = APPROVED
         with self.assertRaisesRegex(core.Hold, "retry-deferred"):
             self.engine.scan(candidate, APPROVED)
+        self.source.now = "2026-11-30T10:01:00Z"
         with self.assertRaisesRegex(core.Hold, "retry-deferred"):
             self.engine.scan(candidate, "2026-11-30T10:01:00Z")
         self.engine.close()
-        self.engine = core.Core(self.path, CONFIG, self.source, enabled=True)
+        self.engine = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
+        self.source.now = NOW
         with self.assertRaisesRegex(core.Hold, "retry-exhausted"):
             self.engine.scan(candidate, NOW)
         self.assertEqual(self.engine.db.execute("SELECT watermark FROM metadata").fetchone()[0], CUTOFF)
@@ -283,6 +320,138 @@ class CoreTests(unittest.TestCase):
         self.engine.scan(first, NOW)
         self.engine.scan(second, NOW)
         self.assertEqual(self.engine.claim(second, NOW)["events"], {"T-3": "event"})
+
+    def test_candidate_evidence_and_event_binding_must_be_affirmative_and_exact(self):
+        for changes in ({"candidate": "b" * 64}, {"pam_digest": "b" * 64},
+                        {"binding_verified": False}, {"binding_verified": None}):
+            with self.subTest(observation=changes):
+                self.source.observation_changes = changes
+                with self.assertRaisesRegex(core.Hold, "binding-observation-mismatch"):
+                    self.register()
+        self.source.observation_changes = {}
+        self.source.evidence = "b" * 64
+        bindings = {key: dict(value, evidence_digest="b" * 64) for key, value in self.bindings.items()}
+        candidate = self.engine.register(MANIFEST, bindings, BOUND)
+        self.source.status = "approved"
+        self.engine.scan(candidate, NOW)
+        for changes in ({"candidate": "c" * 64}, {"pam_digest": "c" * 64},
+                        {"epoch": "wrong-epoch"}, {"event_id": "wrong-event"},
+                        {"evidence_digest": DIGEST}, {"verified": False}, {"verified": None}):
+            with self.subTest(proof=changes):
+                self.source.proof_changes = changes
+                with self.assertRaisesRegex(core.Hold, "approval-binding-unverified"):
+                    self.engine.claim(candidate, NOW)
+        self.source.proof_changes = {}
+        self.source.proof_remove = "candidate"
+        with self.assertRaisesRegex(core.Hold, "approval-binding-unverified"):
+            self.engine.claim(candidate, NOW)
+        self.source.proof_remove = None
+        self.assertEqual(self.engine.claim(candidate, NOW)["candidate"], candidate)
+
+    def test_missing_or_changed_ref_base_and_manifest_proof_holds(self):
+        for changes in ({"ref": "refs/frozen/wrong"}, {"main": ONE}, {"tree": ONE},
+                        {"immutable_ref": False}, {"baseline_content_included": False},
+                        {"complete_net_new": False}, {"tickets": ["T-1"]},
+                        {"pam_evidence_digest": "b" * 64}):
+            with self.subTest(changes=changes):
+                self.source.attestation_changes = changes
+                with self.assertRaisesRegex(core.Hold, "repository-evidence-mismatch"):
+                    self.register()
+        self.source.attestation_changes = {}
+        with self.assertRaisesRegex(core.Hold, "repository-evidence-mismatch"):
+            core.verify_attestation(MANIFEST, {})
+
+    def test_policy_is_validated_and_immutable_after_open(self):
+        for mode in ("wrong-actor", "consumed"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "db"
+                cfg = copy.deepcopy(CONFIG)
+                source = Source()
+                core.create_ledger(path, cfg)
+                engine = core.Core(path, cfg, source, clock=lambda: source.now, enabled=True)
+                candidate = engine.register(MANIFEST, self.bindings, BOUND)
+                source.status = "approved"
+                source.page_mode = mode
+                if mode == "consumed":
+                    source.latest = "10694"
+                engine.scan(candidate, NOW)
+                cfg["roy"] = "not-roy"
+                cfg["consumed_event_ids"].clear()
+                with self.assertRaises(TypeError):
+                    engine.config["roy"] = "not-roy"
+                self.assertEqual(engine.config["consumed_event_ids"], ("10694",))
+                with self.assertRaisesRegex(core.Hold, "approval-invalid"):
+                    engine.claim(candidate, NOW)
+                engine.close()
+        invalid = dict(CONFIG, max_pages=0)
+        with self.assertRaisesRegex(core.Hold, "config-invalid"):
+            core.Core(self.path, invalid, self.source, clock=lambda: self.source.now, enabled=True)
+
+    def test_failure_receipt_time_controls_retry_after_across_restart(self):
+        candidate = self.register()
+        self.source.now = APPROVED
+        self.source.page_mode = "failure"
+        self.source.failure_received_at = "2026-11-30T10:02:00Z"
+        with self.assertRaisesRegex(core.Hold, "retry-deferred"):
+            self.engine.scan(candidate, APPROVED)
+        row = self.engine.db.execute("SELECT attempts,not_before FROM retry_state").fetchone()
+        self.assertEqual(row, (1, "2026-11-30T10:03:00Z"))
+        self.engine.close()
+        self.engine = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
+        self.source.page_mode = "ok"
+        with self.assertRaisesRegex(core.Hold, "retry-after-not-elapsed"):
+            self.engine.scan(candidate, APPROVED)
+        self.source.now = "2026-11-30T10:03:00Z"
+        self.engine.scan(candidate, APPROVED)
+
+    def test_same_bound_concurrent_revocation_scan_invalidates_claim(self):
+        candidate = self.ready()
+        triggered = []
+        def rescan_after_last_read(issue):
+            if issue != "T-2" or triggered:
+                return
+            triggered.append(True)
+            other = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
+            self.source.page_mode = "revoked-event"
+            try:
+                other.scan(candidate, NOW)
+            finally:
+                self.source.page_mode = "ok"
+                other.close()
+        self.source.on_binding = rescan_after_last_read
+        with self.assertRaisesRegex(core.Hold, "stale-claim"):
+            self.engine.claim(candidate, NOW)
+        self.assertEqual(triggered, [True])
+        self.assertEqual(self.engine.db.execute("SELECT count(*) FROM handoffs").fetchone()[0], 0)
+
+    def test_shared_ticket_other_candidate_scan_invalidates_stale_claim(self):
+        first = self.register()
+        second_manifest = dict(MANIFEST, tickets=["T-2", "T-3"], ref="refs/frozen/second")
+        second_bindings = {i: {"epoch": "epoch-2", "evidence_digest": DIGEST,
+                               "evidence_revision": "evidence-revision-1", "evidence_at": BOUND}
+                           for i in second_manifest["tickets"]}
+        self.source.epoch = "epoch-2"
+        second = self.engine.register(second_manifest, second_bindings, BOUND)
+        self.source.epoch = "epoch"
+        self.source.status = "approved"
+        self.engine.scan(first, NOW)
+        triggered = []
+        def rescan_shared_issue(issue):
+            if issue != "T-2" or triggered:
+                return
+            triggered.append(True)
+            other = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
+            self.source.page_mode = "revoked-event"
+            try:
+                other.scan(second, NOW)
+            finally:
+                self.source.page_mode = "ok"
+                other.close()
+        self.source.on_binding = rescan_shared_issue
+        with self.assertRaisesRegex(core.Hold, "stale-claim"):
+            self.engine.claim(first, NOW)
+        self.assertEqual(triggered, [True])
+        self.assertEqual(self.engine.db.execute("SELECT count(*) FROM handoffs").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,8 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-from typing import Any, Protocol
+from types import MappingProxyType
+from typing import Any, Callable, Protocol
 
 
 class Hold(Exception):
@@ -75,6 +76,7 @@ class Source(Protocol):
     def attest(self, manifest: dict) -> dict: ...
     def history_page(self, issue: str, lower: str, upper: str, cursor: str | None) -> dict: ...
     def observe(self, issue: str) -> dict: ...
+    def approval_binding(self, issue: str, event_id: str) -> dict: ...
     def verify_receipt(self, handoff: str, candidate: str, receipt: str) -> bool: ...
 
 
@@ -114,9 +116,7 @@ def verify_attestation(m: dict, attestation: dict) -> None:
     }, "repository-evidence-mismatch")
 
 
-def create_ledger(path: Path, config: dict) -> None:
-    """Explicit bootstrap only. Opening a missing ledger never creates one."""
-    require(isinstance(path, Path) and not path.exists() and not path.is_symlink(), "ledger-exists")
+def validate_config(config: dict) -> None:
     require(type(config) is dict and set(config) == {
         "version", "roy", "evidence_status", "approved_status", "cutoff",
         "window_start_minute", "window_duration_minutes", "overlap_seconds",
@@ -138,6 +138,12 @@ def create_ledger(path: Path, config: dict) -> None:
             and type(config["max_pages"]) is int and 1 <= config["max_pages"] <= 1000
             and type(config["max_retries"]) is int and 0 <= config["max_retries"] <= 5,
             "config-invalid")
+
+
+def create_ledger(path: Path, config: dict) -> None:
+    """Explicit bootstrap only. Opening a missing ledger never creates one."""
+    require(isinstance(path, Path) and not path.exists() and not path.is_symlink(), "ledger-exists")
+    validate_config(config)
     try:
         with path.open("xb"):
             pass
@@ -149,7 +155,8 @@ def create_ledger(path: Path, config: dict) -> None:
             PRAGMA synchronous=FULL;
             BEGIN IMMEDIATE;
             CREATE TABLE metadata(id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL,
-              config_hash TEXT NOT NULL, watermark TEXT NOT NULL, fence INTEGER NOT NULL);
+              config_hash TEXT NOT NULL, watermark TEXT NOT NULL, fence INTEGER NOT NULL,
+              revision INTEGER NOT NULL);
             CREATE TABLE candidates(id TEXT PRIMARY KEY, manifest TEXT NOT NULL);
             CREATE TABLE bindings(issue TEXT NOT NULL, epoch TEXT NOT NULL, candidate TEXT NOT NULL,
               evidence TEXT NOT NULL, evidence_revision TEXT NOT NULL, bound_at TEXT NOT NULL,
@@ -162,10 +169,10 @@ def create_ledger(path: Path, config: dict) -> None:
             CREATE TABLE handoffs(id TEXT PRIMARY KEY, candidate TEXT UNIQUE NOT NULL, window TEXT UNIQUE NOT NULL,
               fence INTEGER NOT NULL, state TEXT NOT NULL, events TEXT NOT NULL, attempts INTEGER NOT NULL,
               receipt TEXT);
-            PRAGMA user_version=1;
+            PRAGMA user_version=2;
             COMMIT;
             """)
-            db.execute("INSERT INTO metadata VALUES(1,?,?,?,0)",
+            db.execute("INSERT INTO metadata VALUES(1,?,?,?,0,0)",
                        (canonical(config), digest(config), config["cutoff"]))
         finally:
             db.close()
@@ -174,29 +181,39 @@ def create_ledger(path: Path, config: dict) -> None:
 
 
 class Core:
-    def __init__(self, path: Path, config: dict, source: Source, *, enabled: bool = False):
+    def __init__(self, path: Path, config: dict, source: Source, *,
+                 clock: Callable[[], str] | None = None, enabled: bool = False):
         require(enabled is True, "disabled")
         require(isinstance(path, Path) and path.is_file() and not path.is_symlink(), "ledger-missing")
-        self.source, self.config = source, config
+        validate_config(config)
+        require(callable(clock), "clock-required")
+        snapshot = json.loads(canonical(config))
+        stored_config = canonical(snapshot)
+        snapshot["consumed_event_ids"] = tuple(snapshot["consumed_event_ids"])
+        self.source, self._config, self.clock = source, MappingProxyType(snapshot), clock
         try:
             self.db = sqlite3.connect(f"file:{path}?mode=rw", uri=True, isolation_level=None,
                                       timeout=0.1)
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA synchronous=FULL")
             require(self.db.execute("PRAGMA quick_check").fetchone()[0] == "ok", "ledger-corrupt")
-            require(self.db.execute("PRAGMA user_version").fetchone()[0] == 1, "ledger-schema")
+            require(self.db.execute("PRAGMA user_version").fetchone()[0] == 2, "ledger-schema")
             required_tables = {"metadata", "candidates", "bindings", "events", "completed_scans",
                                "retry_state", "handoffs"}
             existing_tables = {row[0] for row in self.db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             require(required_tables <= existing_tables, "ledger-schema")
-            row = self.db.execute("SELECT config,config_hash,watermark,fence FROM metadata WHERE id=1").fetchone()
-            require(row is not None and row[0] == canonical(config) and row[1] == digest(config),
+            row = self.db.execute("SELECT config,config_hash,watermark,fence,revision FROM metadata WHERE id=1").fetchone()
+            require(row is not None and row[0] == stored_config and row[1] == sha256(stored_config.encode()).hexdigest(),
                     "ledger-config-mismatch")
             timestamp(row[2])
-            require(type(row[3]) is int and row[3] >= 0, "ledger-corrupt")
+            require(all(type(n) is int and n >= 0 for n in row[3:]), "ledger-corrupt")
         except (sqlite3.Error, OSError, TypeError, IndexError):
             raise Hold("ledger-corrupt") from None
+
+    @property
+    def config(self):
+        return self._config
 
     def close(self) -> None:
         self.db.close()
@@ -218,6 +235,7 @@ class Core:
         validate_manifest(manifest)
         t = timestamp(now)
         verify_attestation(manifest, self.source.attest(manifest))
+        candidate = digest(manifest)
         require(type(bindings) is dict and sorted(bindings) == manifest["tickets"], "bindings-incomplete")
         observations = {}
         for issue in manifest["tickets"]:
@@ -231,10 +249,11 @@ class Core:
                     and o == {"issue": issue, "status": self.config["evidence_status"],
                     "epoch": b["epoch"], "evidence_digest": b["evidence_digest"],
                     "evidence_revision": b["evidence_revision"], "evidence_at": b["evidence_at"],
-                    "conflicting_binding": False},
+                    "candidate": candidate, "pam_digest": manifest["pam"]["digest"],
+                    "binding_verified": True, "conflicting_binding": False}
+                    and o.get("binding_verified") is True,
                     "binding-observation-mismatch")
             observations[issue] = b
-        candidate = digest(manifest)
         with self.transaction():
             old = self.db.execute("SELECT manifest FROM candidates WHERE id=?", (candidate,)).fetchone()
             require(old is None or old[0] == canonical(manifest), "candidate-conflict")
@@ -248,10 +267,13 @@ class Core:
                 self.db.execute("INSERT OR IGNORE INTO bindings VALUES(?,?,?,?,?,?)",
                                 (issue, b["epoch"], candidate, b["evidence_digest"],
                                  b["evidence_revision"], now))
+            self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
         return candidate
 
     def scan(self, candidate: str, upper: str) -> None:
         end = timestamp(upper)
+        started = timestamp(self.clock())
+        require(end <= started, "scan-bound-in-future")
         row = self.db.execute("SELECT manifest FROM candidates WHERE id=?", (candidate,)).fetchone()
         require(row is not None, "candidate-missing")
         m = json.loads(row[0])
@@ -263,7 +285,7 @@ class Core:
                                 (candidate,)).fetchone()
         if retry:
             require(retry[0] < self.config["max_retries"], "retry-exhausted")
-            require(end >= timestamp(retry[1]), "retry-after-not-elapsed")
+            require(started >= timestamp(retry[1]), "retry-after-not-elapsed")
         lower = max(timestamp(self.config["cutoff"]),
                     timestamp(watermark) - timedelta(seconds=self.config["overlap_seconds"]))
         lower_text = lower.isoformat().replace("+00:00", "Z")
@@ -276,13 +298,15 @@ class Core:
                 except Retryable as failure:
                     delay = failure.retry_after_seconds
                     require(type(delay) is int and 0 <= delay <= 86400, "retry-after-invalid")
+                    received = timestamp(self.clock())
+                    require(received >= started, "clock-regression")
                     with self.transaction():
                         existing = self.db.execute(
                             "SELECT attempts,not_before FROM retry_state WHERE candidate=?", (candidate,)
                         ).fetchone()
                         require(existing == retry, "stale-scan")
                         attempts = 1 if retry is None else retry[0] + 1
-                        not_before = (end + timedelta(seconds=delay)).isoformat().replace("+00:00", "Z")
+                        not_before = (received + timedelta(seconds=delay)).isoformat().replace("+00:00", "Z")
                         self.db.execute("INSERT INTO retry_state VALUES(?,?,?) ON CONFLICT(candidate) "
                                         "DO UPDATE SET attempts=excluded.attempts,not_before=excluded.not_before",
                                         (candidate, attempts, not_before))
@@ -320,9 +344,11 @@ class Core:
             global_mark = self.db.execute("SELECT watermark FROM metadata WHERE id=1").fetchone()[0]
             if end > timestamp(global_mark):
                 self.db.execute("UPDATE metadata SET watermark=? WHERE id=1", (upper,))
+            self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
 
     def claim(self, candidate: str, now: str) -> dict:
         current = timestamp(now)
+        observed_revision = self.db.execute("SELECT revision FROM metadata WHERE id=1").fetchone()[0]
         minute = current.hour * 60 + current.minute
         start = self.config["window_start_minute"]
         require(start <= minute < start + self.config["window_duration_minutes"], "outside-window")
@@ -340,8 +366,10 @@ class Core:
             o = self.source.observe(issue)
             require(type(o) is dict and set(o) == {"issue", "status", "epoch", "evidence_digest",
                     "evidence_revision", "conflicting_binding", "revoked", "latest_event",
-                    "history_complete_through"}
+                    "history_complete_through", "candidate", "pam_digest", "binding_verified"}
                     and o["conflicting_binding"] is False and o["revoked"] is False
+                    and o["binding_verified"] is True and o["candidate"] == candidate
+                    and o["pam_digest"] == m["pam"]["digest"]
                     and {k: o[k] for k in ("issue", "status", "epoch", "evidence_digest", "evidence_revision",
                                            "conflicting_binding", "revoked")} ==
                     {"issue": issue, "status": self.config["approved_status"],
@@ -362,6 +390,12 @@ class Core:
                     and timestamp(e["at"]) > timestamp(bound_at)
                     and timestamp(e["at"]) > timestamp(self.config["cutoff"])
                     and timestamp(e["at"]) <= current, "approval-invalid")
+            proof = self.source.approval_binding(issue, e["id"])
+            require(type(proof) is dict and proof.get("verified") is True and proof == {
+                "issue": issue, "event_id": e["id"], "candidate": candidate, "epoch": epoch,
+                "evidence_digest": evidence, "evidence_revision": revision,
+                "pam_digest": m["pam"]["digest"], "verified": True,
+            }, "approval-binding-unverified")
             approvals[issue] = e["id"]
         watermark = self.db.execute("SELECT watermark FROM metadata WHERE id=1").fetchone()[0]
         scan = self.db.execute("SELECT upper_bound FROM completed_scans WHERE candidate=?", (candidate,)).fetchone()
@@ -370,7 +404,8 @@ class Core:
         window = current.date().isoformat()
         handoff = digest({"version": 1, "candidate": candidate, "window": window})
         with self.transaction():
-            require(self.db.execute("SELECT watermark FROM metadata WHERE id=1").fetchone()[0] == watermark,
+            require(self.db.execute("SELECT watermark,revision FROM metadata WHERE id=1").fetchone()
+                    == (watermark, observed_revision),
                     "stale-claim")
             self.db.execute("UPDATE metadata SET fence=fence+1 WHERE id=1")
             fence = self.db.execute("SELECT fence FROM metadata WHERE id=1").fetchone()[0]
