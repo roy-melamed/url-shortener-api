@@ -234,6 +234,20 @@ class Core:
             if gate[3] is not None:
                 timestamp(gate[3])
             require((gate[2] == 0) == (gate[3] is None), "ledger-corrupt")
+            inflight = self.db.execute(
+                "SELECT id,generation FROM source_attempts WHERE outcome='in-flight'"
+            ).fetchall()
+            require(inflight == ([] if gate[0] is None else [(gate[0], gate[1])]),
+                    "ledger-corrupt")
+            invalid_attempts = self.db.execute(
+                "SELECT count(*) FROM source_attempts "
+                "WHERE kind NOT IN ('scan','claim','register','receipt') "
+                "OR outcome NOT IN ('in-flight','success','rejected','failure') "
+                "OR generation < 1 OR generation > ? "
+                "OR (outcome='in-flight' AND result IS NOT NULL) "
+                "OR (outcome<>'in-flight' AND result IS NULL)", (gate[1],)
+            ).fetchone()[0]
+            require(invalid_attempts == 0, "ledger-corrupt")
             if gate[0] is not None:
                 owner = self.db.execute("SELECT generation,outcome FROM source_attempts WHERE id=?",
                                         (gate[0],)).fetchone()

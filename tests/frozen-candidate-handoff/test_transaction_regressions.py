@@ -590,6 +590,24 @@ class TransactionRegressions(unittest.TestCase):
             self.engine = f.core.Core(self.path, f.CONFIG, self.source,
                                       clock=lambda: self.source.now, enabled=True)
 
+    def test_orphaned_inflight_attempt_fails_closed_on_reopen(self):
+        self.engine.reserve_source("scan", candidate=self.candidate)
+        self.engine.db.execute("UPDATE source_gate SET owner=NULL WHERE id=1")
+        self.engine.close()
+        try:
+            with self.assertRaisesRegex(f.core.Hold, "ledger-corrupt"):
+                f.core.Core(self.path, f.CONFIG, self.source,
+                            clock=lambda: self.source.now, enabled=True)
+        finally:
+            import sqlite3
+            db = sqlite3.connect(self.path)
+            db.execute("UPDATE source_gate SET owner=(SELECT id FROM source_attempts "
+                       "WHERE outcome='in-flight') WHERE id=1")
+            db.commit()
+            db.close()
+            self.engine = f.core.Core(self.path, f.CONFIG, self.source,
+                                      clock=lambda: self.source.now, enabled=True)
+
     def test_decision_clock_after_write_lock_denies_at_close(self):
         self.engine.scan(self.candidate, f.NOW)
         transaction = self.engine.transaction
