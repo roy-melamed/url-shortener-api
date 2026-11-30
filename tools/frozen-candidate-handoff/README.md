@@ -5,11 +5,11 @@ connector, credentials, scheduler, network client, delivery client, GitHub
 mutation, merge or deployment operation. No activation is authorized by this
 implementation. Michael owns any later operational verification and promotion.
 
-**Local draft, not review-ready:** fixture recovery depends on an independently
-verified quiescence and outcome proof; the provided verifier is not an
-operational authentication mechanism. The fixture correction requires
-independent exact-head review and all acceptance and activation gates. The
-fixture checks are not permission to deploy or activate anything.
+**Fixture-only boundary:** recovery depends on an independently verified
+quiescence and outcome proof; the provided verifier is not an operational
+authentication mechanism. This revision requires independent exact-head review
+and all acceptance and activation gates. The fixture checks are not permission
+to deploy or activate anything.
 
 `fixture_receiver_check` revalidates the exact ledger intent and injected
 source proofs against the fixture clock. It is not a receiver, authentication,
