@@ -19,7 +19,9 @@ class QuiescenceTests(unittest.TestCase):
         bindings = {issue: {"epoch": "epoch", "evidence_digest": f.DIGEST,
                             "evidence_revision": "evidence-revision-1", "evidence_at": f.BOUND}
                     for issue in f.MANIFEST["tickets"]}
+        self.source.now = f.BOUND
         self.candidate = self.engine.register(f.MANIFEST, bindings, f.BOUND)
+        self.source.now = f.NOW
         self.source.status = "approved"
 
     def tearDown(self):

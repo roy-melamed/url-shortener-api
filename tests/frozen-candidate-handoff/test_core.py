@@ -143,7 +143,14 @@ class CoreTests(unittest.TestCase):
         self.temp.cleanup()
 
     def register(self):
-        return self.engine.register(MANIFEST, self.bindings, BOUND)
+        original = self.source.now
+        last = self.engine.db.execute("SELECT last_clock FROM metadata").fetchone()[0]
+        if original == NOW and (last is None or core.timestamp(last) <= core.timestamp(BOUND)):
+            self.source.now = BOUND
+        try:
+            return self.engine.register(MANIFEST, self.bindings, BOUND)
+        finally:
+            self.source.now = original
 
     def ready(self):
         candidate = self.register()
@@ -327,7 +334,9 @@ class CoreTests(unittest.TestCase):
         second_manifest = dict(MANIFEST, tickets=["T-3"], ref="refs/frozen/other")
         second_bindings = {"T-3": {"epoch": "epoch", "evidence_digest": DIGEST,
                                    "evidence_revision": "evidence-revision-1", "evidence_at": BOUND}}
+        self.source.now = BOUND
         second = self.engine.register(second_manifest, second_bindings, BOUND)
+        self.source.now = NOW
         self.source.status = "approved"
         self.engine.scan(first, NOW)
         self.engine.scan(second, NOW)
@@ -344,7 +353,9 @@ class CoreTests(unittest.TestCase):
         self.source.observation_changes = {}
         self.source.evidence = "b" * 64
         bindings = {key: dict(value, evidence_digest="b" * 64) for key, value in self.bindings.items()}
+        self.source.now = BOUND
         candidate = self.engine.register(MANIFEST, bindings, BOUND)
+        self.source.now = NOW
         self.source.status = "approved"
         self.engine.scan(candidate, NOW)
         for changes in ({"candidate": "c" * 64}, {"pam_digest": "c" * 64},

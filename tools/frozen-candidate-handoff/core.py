@@ -165,6 +165,7 @@ def create_ledger(path: Path, config: dict) -> None:
             CREATE TABLE candidates(id TEXT PRIMARY KEY, manifest TEXT NOT NULL);
             CREATE TABLE bindings(issue TEXT NOT NULL, epoch TEXT NOT NULL, candidate TEXT NOT NULL,
               evidence TEXT NOT NULL, evidence_revision TEXT NOT NULL, bound_at TEXT NOT NULL,
+              evidence_at TEXT NOT NULL, state TEXT NOT NULL, ready_after TEXT, attempt TEXT NOT NULL,
               PRIMARY KEY(issue,epoch));
             CREATE TABLE events(issue TEXT NOT NULL, event_id TEXT NOT NULL, body TEXT NOT NULL,
               PRIMARY KEY(issue,event_id));
@@ -187,7 +188,7 @@ def create_ledger(path: Path, config: dict) -> None:
             CREATE TABLE handoffs(id TEXT PRIMARY KEY, candidate TEXT UNIQUE NOT NULL, window TEXT UNIQUE NOT NULL,
               fence INTEGER NOT NULL, state TEXT NOT NULL, events TEXT NOT NULL, attempts INTEGER NOT NULL,
               receipt TEXT, as_of TEXT NOT NULL, decision_at TEXT NOT NULL, window_end TEXT NOT NULL);
-            PRAGMA user_version=6;
+            PRAGMA user_version=7;
             COMMIT;
             """)
             db.execute("INSERT INTO metadata VALUES(1,?,?,?,0,0,NULL)",
@@ -220,7 +221,7 @@ class Core:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA synchronous=FULL")
             require(self.db.execute("PRAGMA quick_check").fetchone()[0] == "ok", "ledger-corrupt")
-            require(self.db.execute("PRAGMA user_version").fetchone()[0] == 6, "ledger-schema")
+            require(self.db.execute("PRAGMA user_version").fetchone()[0] == 7, "ledger-schema")
             required_tables = {"metadata", "candidates", "bindings", "events", "completed_scans",
                                "retry_state", "handoffs", "source_gate", "source_attempts",
                                "source_reports", "source_io", "source_recoveries",
@@ -307,6 +308,39 @@ class Core:
             if isinstance(exc, sqlite3.Error):
                 raise Hold("ledger-transaction-failed") from None
             raise
+
+    def _guard_source_write(self, owner: tuple[str, int], kind: str, candidate: str | None) -> None:
+        """Require the exact live issuer and fully-accounted journal under the write lock."""
+        require(self.db.in_transaction and owner in self._owned_source, "source-attempt-not-owner")
+        require(self.db.execute(
+            "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
+        ).fetchone() == (*owner, 0), "source-attempt-not-owner")
+        row = self.db.execute(
+            "SELECT kind,candidate,outcome,admitted,active FROM source_attempts "
+            "WHERE id=? AND generation=?", owner).fetchone()
+        require(row is not None and row[:3] == (kind, candidate, "in-flight") and row[4] == 0,
+                "source-attempt-not-owner")
+        journal = self.db.execute(
+            "SELECT ordinal,outcome FROM source_io WHERE attempt=? ORDER BY ordinal", (owner[0],)
+        ).fetchall()
+        require(len(journal) == row[3]
+                and all(item == (index, "complete") for index, item in enumerate(journal, 1)),
+                "source-io-unresolved")
+
+    def _finalize_source_write(self, owner: tuple[str, int], kind: str,
+                               candidate: str | None, result: dict) -> None:
+        """Commit the operation-specific terminal result with the guarded business write."""
+        self._guard_source_write(owner, kind, candidate)
+        updated = self.db.execute(
+            "UPDATE source_attempts SET outcome='success',result=? "
+            "WHERE id=? AND generation=? AND outcome='in-flight'",
+            (canonical({"kind": kind, "candidate": candidate, "result": result}), *owner))
+        require(updated.rowcount == 1, "source-attempt-not-owner")
+        updated = self.db.execute(
+            "UPDATE source_gate SET owner=NULL WHERE id=1 AND owner=? AND generation=? AND uncertain=0",
+            owner)
+        require(updated.rowcount == 1, "source-attempt-not-owner")
+        self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
 
     def reserve_source(self, kind: str, *, candidate: str | None = None) -> tuple[str, int]:
         """Persist one owner before any read against the shared source scope."""
@@ -407,6 +441,9 @@ class Core:
                     "SELECT admitted,active FROM source_attempts WHERE id=?", (attempt,)
                 ).fetchone()
                 require(active == 0, "source-io-unresolved")
+                require(self.db.execute(
+                    "SELECT count(*) FROM bindings WHERE attempt=? AND state='PENDING'", (attempt,)
+                ).fetchone()[0] == 0, "pending-reconciliation-required")
                 observed_failures = self.db.execute(
                     "SELECT result FROM source_io WHERE attempt=? AND outcome='retryable'",
                     (attempt,)).fetchall()
@@ -438,6 +475,8 @@ class Core:
                         )
                 elif outcome == "success" and row[1] == "scan":
                     raise Hold("scan-requires-atomic-completion")
+                elif outcome == "success":
+                    raise Hold("source-requires-atomic-completion")
                 else:
                     self.db.execute("UPDATE source_gate SET owner=NULL WHERE id=1")
                 self.db.execute("UPDATE source_attempts SET outcome=?,result=? WHERE id=?",
@@ -464,9 +503,13 @@ class Core:
                     "attempt", "generation", "outcome", "verified"
                 }) or (outcome == "failure" and set(proof) == {
                     "attempt", "generation", "outcome", "verified", "received", "delay", "candidate"
-                }) or (outcome == "reconciled" and set(proof) == {
+                }) or (outcome == "reconciled" and set(proof) in ({
                     "attempt", "generation", "outcome", "verified", "quiescent", "candidate", "reads"
-                } and proof["quiescent"] is True and type(proof["reads"]) is list),
+                }, {
+                    "attempt", "generation", "outcome", "verified", "quiescent", "candidate", "reads",
+                    "pending"
+                }) and proof["quiescent"] is True and type(proof["reads"]) is list
+                    and ("pending" not in proof or type(proof["pending"]) is list)),
                 "source-recovery-unverified")
         verify = self.recovery_verifier
         require(callable(verify) and verify(attempt, generation, proof) is True,
@@ -516,6 +559,9 @@ class Core:
                         and row[3] == "in-flight", "source-attempt-not-owner")
                 require(row[5] == 0, "source-io-unresolved")
                 require(row[4] == 0, "source-recovery-stale")
+                require(self.db.execute(
+                    "SELECT count(*) FROM bindings WHERE attempt=? AND state='PENDING'",
+                    (attempt,)).fetchone()[0] == 0, "source-recovery-pending-mismatch")
                 result = canonical({})
                 status = "rejected"
                 if outcome == "failure":
@@ -539,6 +585,9 @@ class Core:
                     result = canonical({"received": proof["received"], "delay": proof["delay"],
                                         "candidate": row[1]})
                     status = "failure"
+                self.db.execute(
+                    "UPDATE bindings SET state='TOMBSTONE' WHERE attempt=? AND state='PENDING'",
+                    (attempt,))
                 self.db.execute("UPDATE source_gate SET owner=NULL WHERE id=1")
                 self.db.execute("UPDATE source_attempts SET outcome=?,result=? WHERE id=?",
                                 (status, result, attempt))
@@ -609,6 +658,36 @@ class Core:
                     "FROM source_gate WHERE id=1").fetchone()
                 require(gate[0] == attempt and gate[1] == generation and gate[4] == 0
                         and attempt_row[3] == "in-flight", "source-attempt-not-owner")
+                pending = self.db.execute(
+                    "SELECT issue,epoch,candidate,evidence,evidence_revision,bound_at,evidence_at,state,ready_after "
+                    "FROM bindings WHERE attempt=? ORDER BY issue", (attempt,)).fetchall()
+                pending_keys = ("issue", "epoch", "candidate", "evidence", "evidence_revision",
+                                "bound_at", "evidence_at", "state", "ready_after")
+                expected_pending = [dict(zip(pending_keys, row)) for row in pending]
+                require((not pending and "pending" not in proof)
+                        or (bool(pending) and all(row[-2:] == ("PENDING", None) for row in pending)
+                            and proof.get("pending") == expected_pending),
+                        "source-recovery-pending-mismatch")
+                if pending:
+                    candidates = {row[2] for row in pending}
+                    require(len(candidates) == 1 and attempt_row[1] is None
+                            and self.db.execute(
+                                "SELECT kind FROM source_attempts WHERE id=?", (attempt,)
+                            ).fetchone() == ("register",),
+                            "source-recovery-pending-mismatch")
+                    pending_candidate = next(iter(candidates))
+                    manifest_row = self.db.execute(
+                        "SELECT manifest FROM candidates WHERE id=?", (pending_candidate,)
+                    ).fetchone()
+                    require(manifest_row is not None, "source-recovery-pending-mismatch")
+                    try:
+                        manifest = json.loads(manifest_row[0])
+                    except (TypeError, ValueError):
+                        raise Hold("source-recovery-pending-mismatch") from None
+                    validate_manifest(manifest)
+                    require(digest(manifest) == pending_candidate
+                            and [row[0] for row in pending] == manifest["tickets"],
+                            "source-recovery-pending-mismatch")
                 journal = self.db.execute(
                     "SELECT ordinal,outcome,result FROM source_io WHERE attempt=? ORDER BY ordinal",
                     (attempt,)).fetchall()
@@ -648,6 +727,9 @@ class Core:
                     result = canonical({"received": strongest["received"], "delay": strongest["delay"],
                                         "candidate": attempt_row[1]})
                     status = "failure"
+                self.db.execute(
+                    "UPDATE bindings SET state='TOMBSTONE' WHERE attempt=? AND state='PENDING'",
+                    (attempt,))
                 self.db.execute("UPDATE source_gate SET owner=NULL WHERE id=1")
                 self.db.execute("UPDATE source_attempts SET active=0,outcome=?,result=? WHERE id=?",
                                 (status, result, attempt))
@@ -705,7 +787,8 @@ class Core:
         return value
 
     @contextmanager
-    def source_scope(self, kind: str, *, candidate: str | None = None):
+    def source_scope(self, kind: str, *, candidate: str | None = None,
+                     denial_handoff: tuple[str, str, int] | None = None):
         attempt, generation = self.reserve_source(kind, candidate=candidate)
         self._source_uncertain = False
         try:
@@ -715,33 +798,63 @@ class Core:
             self.finish_source(attempt, generation, "failure",
                                received=received, delay=failure.retry_after_seconds, candidate=candidate)
             raise Hold("retry-deferred") from None
-        except Hold:
+        except Hold as exc:
             if not self._source_uncertain:
-                self.finish_source(attempt, generation, "rejected")
+                try:
+                    with self.transaction():
+                        self._guard_source_write((attempt, generation), kind, candidate)
+                        require(self.db.execute(
+                            "SELECT count(*) FROM bindings WHERE attempt=? AND state='PENDING'",
+                            (attempt,)).fetchone()[0] == 0, "pending-reconciliation-required")
+                        if denial_handoff is not None:
+                            self.db.execute(
+                                "UPDATE handoffs SET state='reconciliation-only' "
+                                "WHERE id=? AND candidate=? AND fence=? AND state='intent'",
+                                denial_handoff)
+                        changed = self.db.execute(
+                            "UPDATE source_attempts SET outcome='rejected',result=? "
+                            "WHERE id=? AND generation=? AND outcome='in-flight'",
+                            (canonical({"kind": kind, "candidate": candidate,
+                                        "denial": str(exc), "handoff": denial_handoff}),
+                             attempt, generation))
+                        require(changed.rowcount == 1, "source-attempt-not-owner")
+                        changed = self.db.execute(
+                            "UPDATE source_gate SET owner=NULL WHERE id=1 AND owner=? "
+                            "AND generation=? AND uncertain=0", (attempt, generation))
+                        require(changed.rowcount == 1, "source-attempt-not-owner")
+                        self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
+                except Hold:
+                    pass
             raise
         except BaseException:
             # A crash or an exception from the source leaves the owner for reconciliation.
             raise
         else:
-            state = self.db.execute("SELECT outcome FROM source_attempts WHERE id=?", (attempt,)).fetchone()
-            if state == ("in-flight",):
-                self.finish_source(attempt, generation, "success")
+            state = self.db.execute(
+                "SELECT kind,candidate,outcome,result FROM source_attempts WHERE id=? AND generation=?",
+                (attempt, generation)).fetchone()
+            require(state is not None and state[:3] == (kind, candidate, "success")
+                    and state[3] is not None, "source-result-not-committed")
+            try:
+                result = json.loads(state[3])
+            except (TypeError, ValueError):
+                raise Hold("source-result-not-committed") from None
+            require(type(result) is dict and set(result) == {"kind", "candidate", "result"}
+                    and result["kind"] == kind and result["candidate"] == candidate
+                    and type(result["result"]) is dict,
+                    "source-result-not-committed")
 
     def _complete_scan_source(self, attempt: str, generation: int) -> None:
         """Called only inside the complete-scan transaction."""
-        require((attempt, generation) in self._owned_source, "source-attempt-not-owner")
-        row = self.db.execute(
-            "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
-        ).fetchone()
-        require(row == (attempt, generation, 0), "source-attempt-not-owner")
-        result = self.db.execute(
-            "UPDATE source_attempts SET outcome='success',result=? "
-            "WHERE id=? AND generation=? AND kind='scan' AND outcome='in-flight' AND active=0",
-            (canonical({}), attempt, generation),
-        )
-        require(result.rowcount == 1, "source-attempt-not-owner")
-        self.db.execute("UPDATE source_gate SET owner=NULL,failures=0,not_before=NULL WHERE id=1")
+        owner = (attempt, generation)
+        row = self.db.execute("SELECT candidate FROM source_attempts WHERE id=? AND generation=?",
+                              owner).fetchone()
+        require(row is not None, "source-attempt-not-owner")
+        candidate = row[0]
+        self._guard_source_write(owner, "scan", candidate)
+        self.db.execute("UPDATE source_gate SET failures=0,not_before=NULL WHERE id=1")
         self.db.execute("DELETE FROM source_retry_attempts")
+        self._finalize_source_write(owner, "scan", candidate, {"candidate": candidate})
 
     def register(self, manifest: dict, bindings: dict, now: str) -> str:
         with self.source_scope("register") as owner:
@@ -749,17 +862,55 @@ class Core:
 
     def _register(self, manifest: dict, bindings: dict, now: str, owner: tuple[str, int]) -> str:
         validate_manifest(manifest)
-        t = timestamp(now)
-        verify_attestation(manifest, self._read_source(owner, self.source.attest, manifest))
+        timestamp(now)  # Caller time is syntax-checked, never an eligibility threshold.
+        entry = timestamp(self.clock())
         candidate = digest(manifest)
         require(type(bindings) is dict and sorted(bindings) == manifest["tickets"], "bindings-incomplete")
+        for b in bindings.values():
+            require(type(b) is dict and set(b) == {"epoch", "evidence_digest", "evidence_revision", "evidence_at"}
+                    and text(b["epoch"]) and sha256sum(b["evidence_digest"])
+                    and text(b["evidence_revision"]), "binding-invalid")
+            timestamp(b["evidence_at"])
+        with self.transaction():
+            self._guard_source_write(owner, "register", None)
+            prior_candidate = self.db.execute(
+                "SELECT manifest FROM candidates WHERE id=?", (candidate,)).fetchone()
+            require(prior_candidate is None or prior_candidate[0] == canonical(manifest),
+                    "candidate-conflict")
+            prior = []
+            for issue, b in bindings.items():
+                row = self.db.execute(
+                    "SELECT candidate,evidence,evidence_revision,evidence_at,state,ready_after,attempt,bound_at "
+                    "FROM bindings WHERE issue=? AND epoch=?", (issue, b["epoch"])
+                ).fetchone()
+                if row is not None:
+                    require(row[:5] == (candidate, b["evidence_digest"], b["evidence_revision"],
+                                        b["evidence_at"], "READY")
+                            and row[5] is not None, "binding-conflict")
+                    require(timestamp(row[3]) <= timestamp(row[7]) <= timestamp(row[5]),
+                            "binding-result-unverified")
+                    terminal = self.db.execute(
+                        "SELECT kind,candidate,outcome,result FROM source_attempts WHERE id=?",
+                        (row[6],)).fetchone()
+                    require(terminal is not None and terminal[:3] == ("register", None, "success")
+                            and terminal[3] is not None, "binding-result-unverified")
+                    try:
+                        result = json.loads(terminal[3])
+                    except (TypeError, ValueError):
+                        raise Hold("binding-result-unverified") from None
+                    require(result == {"kind": "register", "candidate": None,
+                                       "result": {"candidate": candidate, "ready_after": row[5]}},
+                            "binding-result-unverified")
+                    prior.append(issue)
+            if prior:
+                require(len(prior) == len(bindings) and prior_candidate is not None,
+                        "binding-conflict")
+                self._finalize_source_write(owner, "register", None, {"candidate": candidate})
+                return candidate
+        verify_attestation(manifest, self._read_source(owner, self.source.attest, manifest))
         observations = {}
         for issue in manifest["tickets"]:
             b = bindings[issue]
-            require(type(b) is dict and set(b) == {"epoch", "evidence_digest", "evidence_revision", "evidence_at"}
-                    and text(b["epoch"]) and sha256sum(b["evidence_digest"])
-                    and text(b["evidence_revision"])
-                    and timestamp(b["evidence_at"]) <= t, "binding-invalid")
             o = self._read_source(owner, self.source.observe, issue)
             require(type(o) is dict and o.get("conflicting_binding") is False
                     and o == {"issue": issue, "status": self.config["evidence_status"],
@@ -771,19 +922,49 @@ class Core:
                     "binding-observation-mismatch")
             observations[issue] = b
         with self.transaction():
+            self._guard_source_write(owner, "register", None)
+            decision_raw = self.clock()
+            decision = timestamp(decision_raw)
+            last = self.db.execute("SELECT last_clock FROM metadata WHERE id=1").fetchone()[0]
+            require(decision >= entry and (last is None or decision >= timestamp(last)),
+                    "clock-regression")
+            require(all(timestamp(b["evidence_at"]) <= decision for b in observations.values()),
+                    "binding-invalid")
             old = self.db.execute("SELECT manifest FROM candidates WHERE id=?", (candidate,)).fetchone()
             require(old is None or old[0] == canonical(manifest), "candidate-conflict")
             self.db.execute("INSERT OR IGNORE INTO candidates VALUES(?,?)", (candidate, canonical(manifest)))
             for issue, b in observations.items():
-                prior = self.db.execute("SELECT candidate,evidence,evidence_revision,bound_at "
-                                        "FROM bindings WHERE issue=? AND epoch=?",
+                prior = self.db.execute("SELECT 1 FROM bindings WHERE issue=? AND epoch=?",
                                         (issue, b["epoch"])).fetchone()
-                require(prior is None or prior == (candidate, b["evidence_digest"],
-                                                   b["evidence_revision"], now), "binding-conflict")
-                self.db.execute("INSERT OR IGNORE INTO bindings VALUES(?,?,?,?,?,?)",
+                require(prior is None, "binding-conflict")
+                self.db.execute("INSERT INTO bindings VALUES(?,?,?,?,?,?,?,'PENDING',NULL,?)",
                                 (issue, b["epoch"], candidate, b["evidence_digest"],
-                                 b["evidence_revision"], now))
-            self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
+                                 b["evidence_revision"], decision_raw, b["evidence_at"], owner[0]))
+            self.db.execute("UPDATE metadata SET last_clock=?,revision=revision+1 WHERE id=1",
+                            (decision_raw,))
+        with self.transaction():
+            self._guard_source_write(owner, "register", None)
+            require(self.db.execute("SELECT manifest FROM candidates WHERE id=?", (candidate,)).fetchone()
+                    == (canonical(manifest),), "candidate-conflict")
+            pending = self.db.execute(
+                "SELECT issue,epoch,evidence,evidence_revision,bound_at,evidence_at,state,ready_after "
+                "FROM bindings WHERE attempt=? ORDER BY issue", (owner[0],)).fetchall()
+            expected = sorted((issue, b["epoch"], b["evidence_digest"], b["evidence_revision"],
+                               decision_raw, b["evidence_at"], "PENDING", None)
+                              for issue, b in observations.items())
+            require(pending == expected, "binding-pending-conflict")
+            ready_raw = self.clock()
+            ready = timestamp(ready_raw)
+            last = self.db.execute("SELECT last_clock FROM metadata WHERE id=1").fetchone()[0]
+            require(ready >= decision and ready >= entry
+                    and (last is None or ready >= timestamp(last)), "clock-regression")
+            changed = self.db.execute(
+                "UPDATE bindings SET state='READY',ready_after=? WHERE attempt=? AND state='PENDING'",
+                (ready_raw, owner[0]))
+            require(changed.rowcount == len(observations), "binding-pending-conflict")
+            self.db.execute("UPDATE metadata SET last_clock=? WHERE id=1", (ready_raw,))
+            self._finalize_source_write(owner, "register", None,
+                                        {"candidate": candidate, "ready_after": ready_raw})
         return candidate
 
     def scan(self, candidate: str, upper: str) -> None:
@@ -829,6 +1010,7 @@ class Core:
             else:
                 raise Hold("pagination-incomplete")
         with self.transaction():
+            self._guard_source_write(owner, "scan", candidate)
             require(self.db.execute("SELECT upper_bound FROM completed_scans WHERE candidate=?",
                                     (candidate,)).fetchone() == progress, "stale-scan")
             for e in collected:
@@ -848,18 +1030,31 @@ class Core:
 
     def claim(self, candidate: str, now: str) -> str:
         """Record a producer intent and return only its opaque audit identifier."""
-        handoff = None
+        with self.source_scope("claim", candidate=candidate) as owner:
+            return self._claim(candidate, now, owner)
+
+    def _ready_binding(self, issue: str, candidate: str) -> tuple[str, str, str, str]:
+        rows = self.db.execute(
+            "SELECT epoch,evidence,evidence_revision,ready_after,bound_at,evidence_at,attempt "
+            "FROM bindings WHERE issue=? AND candidate=? AND state='READY'",
+            (issue, candidate)).fetchall()
+        require(len(rows) == 1, "binding-missing-or-ambiguous")
+        epoch, evidence, revision, ready_after, bound_at, evidence_at, attempt = rows[0]
+        require(timestamp(evidence_at) <= timestamp(bound_at) <= timestamp(ready_after),
+                "binding-result-unverified")
+        terminal = self.db.execute(
+            "SELECT kind,candidate,outcome,result FROM source_attempts WHERE id=?", (attempt,)
+        ).fetchone()
+        require(terminal is not None and terminal[:3] == ("register", None, "success")
+                and terminal[3] is not None, "binding-result-unverified")
         try:
-            with self.source_scope("claim", candidate=candidate) as owner:
-                handoff = self._claim(candidate, now, owner)
-        except BaseException:
-            if handoff is not None:
-                with self.transaction():
-                    self.db.execute(
-                        "UPDATE handoffs SET state='reconciliation-only' "
-                        "WHERE id=? AND candidate=? AND state='intent'", (handoff, candidate))
-            raise
-        return handoff
+            result = json.loads(terminal[3])
+        except (TypeError, ValueError):
+            raise Hold("binding-result-unverified") from None
+        require(result == {"kind": "register", "candidate": None,
+                           "result": {"candidate": candidate, "ready_after": ready_after}},
+                "binding-result-unverified")
+        return epoch, evidence, revision, ready_after
 
     def _claim(self, candidate: str, now: str, owner: tuple[str, int]) -> str:
         current = timestamp(self.clock())
@@ -883,11 +1078,7 @@ class Core:
         verify_attestation(m, self._read_source(owner, self.source.attest, m, as_of), as_of)
         approvals = {}
         for issue in m["tickets"]:
-            b = self.db.execute("SELECT epoch,evidence,evidence_revision,bound_at "
-                                "FROM bindings WHERE issue=? AND candidate=?",
-                                (issue, candidate)).fetchall()
-            require(len(b) == 1, "binding-missing-or-ambiguous")
-            epoch, evidence, revision, bound_at = b[0]
+            epoch, evidence, revision, bound_at = self._ready_binding(issue, candidate)
             o = self._read_source(owner, self.source.observe, issue, as_of)
             require(type(o) is dict and set(o) == {"issue", "status", "epoch", "evidence_digest",
                     "evidence_revision", "conflicting_binding", "revoked", "latest_event",
@@ -934,9 +1125,7 @@ class Core:
         handoff = digest({"version": 1, "candidate": candidate, "window": window})
         denial = None
         with self.transaction():
-            require(self.db.execute(
-                "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
-            ).fetchone() == (*owner, 0), "source-attempt-not-owner")
+            self._guard_source_write(owner, "claim", candidate)
             require(self.db.execute("SELECT watermark,revision FROM metadata WHERE id=1").fetchone()
                     == (watermark, observed_revision),
                     "stale-claim")
@@ -962,6 +1151,8 @@ class Core:
                         )
                     except sqlite3.IntegrityError:
                         raise Hold("window-already-claimed-reconcile") from None
+            self._finalize_source_write(owner, "claim", candidate,
+                                        {"denial": denial} if denial else {"handoff": handoff})
         if denial:
             raise Hold(denial)
         return handoff
@@ -972,22 +1163,14 @@ class Core:
         A real receiver must independently authenticate and enforce this contract
         at acceptance; a successful fixture call is not delivery authorization.
         """
-        try:
-            self._fixture_receiver_check(handoff, candidate=candidate, fence=fence)
-        except Hold:
-            with self.transaction():
-                self.db.execute(
-                    "UPDATE handoffs SET state='reconciliation-only' "
-                    "WHERE id=? AND candidate=? AND fence=? AND state='intent'",
-                    (handoff, candidate, fence),
-                )
-            raise
+        self._fixture_receiver_check(handoff, candidate=candidate, fence=fence)
 
     def _fixture_receiver_check(self, handoff: str, *, candidate: str, fence: int) -> None:
         require(sha256sum(handoff) and sha256sum(candidate)
                 and type(fence) is int and fence > 0,
                 "receiver-intent-invalid")
-        with self.source_scope("claim", candidate=candidate) as owner:
+        with self.source_scope("claim", candidate=candidate,
+                               denial_handoff=(handoff, candidate, fence)) as owner:
             row = self.db.execute(
                 "SELECT candidate,window,fence,state,events,as_of,decision_at,window_end "
                 "FROM handoffs WHERE id=?", (handoff,)
@@ -1015,12 +1198,6 @@ class Core:
             if not (current.date().isoformat() == intent["window"] and start <= current < end
                     and timestamp(intent["window_end"]) == end and start <= cut <= decision <= current
                     and current - cut < timedelta(seconds=30)):
-                with self.transaction():
-                    self.db.execute(
-                        "UPDATE handoffs SET state='reconciliation-only' "
-                        "WHERE id=? AND fence=? AND state='intent'",
-                        (intent["id"], intent["fence"]),
-                    )
                 raise Hold("receiver-expired")
             require(self.db.execute("SELECT upper_bound FROM completed_scans WHERE candidate=?",
                                     (intent["candidate"],)).fetchone() == (intent["as_of"],)
@@ -1031,12 +1208,7 @@ class Core:
                     and sorted(intent["events"]) == manifest["tickets"], "receiver-intent-invalid")
             verify_attestation(manifest, self._read_source(owner, self.source.attest, manifest, now), now)
             for issue in manifest["tickets"]:
-                binding = self.db.execute(
-                    "SELECT epoch,evidence,evidence_revision FROM bindings WHERE issue=? AND candidate=?",
-                    (issue, intent["candidate"]),
-                ).fetchall()
-                require(len(binding) == 1, "receiver-binding-invalid")
-                epoch, evidence, revision = binding[0]
+                epoch, evidence, revision, _ = self._ready_binding(issue, candidate)
                 event = intent["events"][issue]
                 history = [json.loads(item[0]) for item in self.db.execute(
                     "SELECT body FROM events WHERE issue=?", (issue,)).fetchall()]
@@ -1064,9 +1236,7 @@ class Core:
                 } and proof["verified"] is True, "receiver-proof-invalid")
             denial = None
             with self.transaction():
-                require(self.db.execute(
-                    "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
-                ).fetchone() == (*owner, 0), "source-attempt-not-owner")
+                self._guard_source_write(owner, "claim", candidate)
                 require(self.db.execute(
                     "SELECT candidate,window,fence,state,events,as_of,decision_at,window_end "
                     "FROM handoffs WHERE id=?", (intent["id"],)
@@ -1091,11 +1261,15 @@ class Core:
                         "UPDATE handoffs SET state='fixture-accepted' "
                         "WHERE id=? AND fence=? AND state='intent'", (handoff, fence))
                     require(updated.rowcount == 1, "receiver-intent-mismatch")
+                self._finalize_source_write(owner, "claim", candidate,
+                                            {"handoff": handoff, "denial": denial})
             if denial:
                 raise Hold(denial)
 
     def mark_ambiguous(self, handoff: str, fence: int) -> None:
         with self.transaction():
+            gate = self.db.execute("SELECT owner,uncertain FROM source_gate WHERE id=1").fetchone()
+            require(gate == (None, 0), "source-gate-held")
             result = self.db.execute("UPDATE handoffs SET state='ambiguous',attempts=attempts+1 "
                                      "WHERE id=? AND fence=? AND state='intent'", (handoff, fence))
             require(result.rowcount == 1, "handoff-state-conflict")
@@ -1118,13 +1292,26 @@ class Core:
 
     def _record_receipt(self, handoff: str, fence: int, receipt: str, owner: tuple[str, int]) -> None:
         require(text(receipt), "receipt-invalid")
-        row = self.db.execute("SELECT candidate,state FROM handoffs WHERE id=? AND fence=?",
+        row = self.db.execute("SELECT candidate,state,receipt FROM handoffs WHERE id=? AND fence=?",
                               (handoff, fence)).fetchone()
+        if row is not None and row[1] == "received":
+            require(row[2] == receipt, "receipt-unverified")
+            with self.transaction():
+                self._guard_source_write(owner, "receipt", None)
+                require(self.db.execute(
+                    "SELECT candidate,state,receipt FROM handoffs WHERE id=? AND fence=?",
+                    (handoff, fence)).fetchone() == row, "handoff-state-conflict")
+                self._finalize_source_write(owner, "receipt", None,
+                                            {"handoff": handoff, "fence": fence, "receipt": receipt})
+            return
         require(row is not None and row[1] in {"ambiguous", "reconciliation-only"}
                 and self._read_source(owner, self.source.verify_receipt, handoff, row[0], receipt) is True,
                 "receipt-unverified")
         with self.transaction():
+            self._guard_source_write(owner, "receipt", None)
             result = self.db.execute("UPDATE handoffs SET state='received',receipt=? "
-                                     "WHERE id=? AND fence=? AND state IN ('ambiguous','reconciliation-only')",
-                                     (receipt, handoff, fence))
+                                     "WHERE id=? AND fence=? AND candidate=? AND state=? AND receipt IS NULL",
+                                     (receipt, handoff, fence, row[0], row[1]))
             require(result.rowcount == 1, "handoff-state-conflict")
+            self._finalize_source_write(owner, "receipt", None,
+                                        {"handoff": handoff, "fence": fence, "receipt": receipt})

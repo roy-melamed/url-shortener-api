@@ -23,6 +23,34 @@ is timely.
 The tests are in `tests/frozen-candidate-handoff`. Names below omit the `test_`
 prefix; they describe fixture evidence, not production properties.
 
+- Write-fence findings: `test_write_fence_protocol.py` covers stale register,
+  receipt and receiver cleanup using
+  `retired_registration_does_not_write_or_report_success`,
+  `retired_receipt_cannot_write_or_report_success`, and
+  `retired_receiver_failure_does_not_mutate_new_owner_state`; the binding-time
+  regression is `approval_before_binding_commit_never_qualifies`.
+  `retired_scan_rolls_back_events_watermark_and_retry`,
+  `retired_producer_does_not_create_intent_or_mutate_successor`,
+  `retired_receiver_expiry_does_not_write_reconciliation_under_new_owner`, and
+  `producer_response_loss_never_cleans_up_under_new_owner` cover the rest of
+  the source-write and cleanup inventory.
+- Binding/crash boundaries: `initial_transaction_exception_rolls_back_candidate_and_binding`,
+  `ready_transaction_exception_cannot_tear_result_or_release`,
+  `pending_crash_requires_exact_recovery_and_tombstones_epoch`,
+  `ready_commit_response_loss_replay_preserves_times_and_result`, and
+  `ready_without_matching_atomic_result_cannot_qualify_or_replay` cover
+  rollback, recovery, tombstones and audit-only READY replay.
+  `approval_during_initial_commit_is_before_ready_after`,
+  `approval_after_initial_commit_before_ready_sample_is_denied`,
+  `equal_to_ready_after_never_qualifies`,
+  `event_after_ready_sample_before_ready_commit_qualifies_only_after_commit`,
+  `approval_strictly_after_ready_can_qualify`,
+  `future_evidence_does_not_create_pending_binding`,
+  `invalid_or_regressed_clock_before_initial_lock_writes_no_binding`, and
+  `clock_regression_after_pending_keeps_owner_and_noneligible_set` cover the
+  trusted time and readiness boundaries. `verified_receipt_exact_replay_does_not_change_handoff`
+  and `guard_rejects_cross_kind_and_candidate_before_any_mutation` cover replay
+  and operation identity.
 - Third-review counterexample, retired owner / source admission:
   `retired_owner_must_not_enter_adapter`,
   `recovery_during_and_between_admitted_pages_stays_held`,
@@ -135,7 +163,7 @@ Retry-After minimum. Exhaustion, malformed retry
 metadata or stale concurrent scans hold; there is no hidden sleep or polling
 loop. Event `10694` is bootstrap-consumed, never an approval for a new handoff.
 
-The in-progress schema v6 adds one durable source owner and monotonically
+The in-progress schema v7 adds one durable source owner and monotonically
 fenced attempt generation per ledger. Registration, scan, claim proof and
 receipt verification reserve that same gate before adapter calls. A contender
 does not issue a source page; pending retry blocks claim even after its deadline
@@ -155,6 +183,21 @@ Unknown/conflicting outcome remains a hold;
 a conflicting later failure conservatively extends the persisted deadline.
 The recovery verifier is an injected, untrusted-until-independently-verified
 boundary, not live operational authentication.
+
+Source-derived business mutations use the same in-transaction owner,
+generation, issuer and completed-journal guard. The mutation, operation-specific
+result and owner release commit together. A stale continuation holds without
+writing, including for receiver-denial cleanup. Registration first commits
+non-eligible `PENDING` bindings under a locked trusted-clock sample, then under
+the same owner commits the complete `READY` set using an immutable trusted
+`ready_after` sampled after the first COMMIT. An approval must be strictly later
+than `ready_after`; caller timestamps cannot backdate this threshold. An
+interrupted pending set cannot be enrolled again in its epoch: independently
+verified exact-attempt quiescence and complete I/O/pending identity may retire
+it only to a non-eligible tombstone. Exact READY replay verifies the original
+atomic terminal result and preserves the stored times. These fixtures do not
+prove physical external Jira ordering, real process quiescence, or trusted
+clock custody; operational activation remains separately blocked.
 
 `claim` requires a complete candidate-specific scan at a fresh common cut,
 fresh independent adapter observations for every ticket and exact configured

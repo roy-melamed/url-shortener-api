@@ -25,7 +25,9 @@ class TransactionRegressions(unittest.TestCase):
             }
             for issue in f.MANIFEST["tickets"]
         }
+        self.source.now = f.BOUND
         self.candidate = self.engine.register(f.MANIFEST, bindings, f.BOUND)
+        self.source.now = f.NOW
         self.source.status = "approved"
 
     def tearDown(self):
@@ -363,11 +365,12 @@ class TransactionRegressions(unittest.TestCase):
                                         delay=60, candidate=self.candidate)
         self.engine.transaction = controlled_transaction
         try:
-            with self.assertRaises(f.core.Hold):
-                self.engine.claim(self.candidate, f.NOW)
+            intent = self.engine.claim(self.candidate, f.NOW)
             self.assertEqual(triggered, [True])
-            self.assertEqual(self.engine.db.execute("SELECT state FROM handoffs").fetchone()[0],
-                             "reconciliation-only")
+            self.assertIsInstance(intent, str)
+            with self.assertRaisesRegex(f.core.Hold, "source-gate-held"):
+                self.receive(intent)
+            self.assertEqual(self.engine.inspect_handoff(intent)["state"], "intent")
         finally:
             other.close()
 
@@ -615,7 +618,7 @@ class TransactionRegressions(unittest.TestCase):
         finally:
             # Reopen the fixture solely so tearDown can close the same handle.
             db = sqlite3.connect(self.path)
-            db.execute("PRAGMA user_version=6")
+            db.execute("PRAGMA user_version=7")
             db.close()
             self.engine = f.core.Core(self.path, f.CONFIG, self.source,
                                       clock=lambda: self.source.now, enabled=True)
@@ -678,7 +681,11 @@ class TransactionRegressions(unittest.TestCase):
         with self.assertRaisesRegex(f.core.Hold, "invalid-time"):
             self.receive(intent)
         self.assertEqual(self.engine.db.execute("SELECT state FROM handoffs").fetchone()[0],
-                         "reconciliation-only")
+                         "intent")
+        self.source.now = "2026-11-30T12:10:00Z"
+        with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
+            self.receive(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "reconciliation-only")
 
     def test_public_success_cannot_clear_retry_without_complete_scan(self):
         attempt, fence = self.engine.reserve_source("scan", candidate=self.candidate)
