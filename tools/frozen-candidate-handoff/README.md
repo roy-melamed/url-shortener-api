@@ -5,8 +5,10 @@ connector, credentials, scheduler, network client, delivery client, GitHub
 mutation, merge or deployment operation. No activation is authorized by this
 implementation. Michael owns any later operational verification and promotion.
 
-**Review and activation boundary:** the fixture correction requires independent
-exact-head review and the documented acceptance and activation gates. The
+**Local draft, not review-ready:** fixture recovery depends on an independently
+verified quiescence and outcome proof; the provided verifier is not an
+operational authentication mechanism. The fixture correction requires
+independent exact-head review and all acceptance and activation gates. The
 fixture checks are not permission to deploy or activate anything.
 
 `fixture_receiver_check` revalidates the exact ledger intent and injected
@@ -21,6 +23,28 @@ is timely.
 The tests are in `tests/frozen-candidate-handoff`. Names below omit the `test_`
 prefix; they describe fixture evidence, not production properties.
 
+- Third-review counterexample, retired owner / source admission:
+  `retired_owner_must_not_enter_adapter`,
+  `recovery_during_and_between_admitted_pages_stays_held`,
+  `admitted_before_invocation_reopen_requires_proof_and_fences_old_owner`,
+  `between_pages_requires_complete_verified_account_across_reopen`,
+  `verification_race_with_new_admission_must_not_retire`,
+  `inflight_unknown_outcome_and_unverified_issuer_cannot_release`, and
+  `other_connection_cannot_issue_or_finish_live_owner`.
+- Third-review counterexample, shared history after the candidate cut:
+  `shared_ticket_event_after_candidate_cut_must_not_qualify`,
+  `known_newer_revocation_never_falls_back_to_old_approval`, and
+  `receiver_holds_on_known_newer_shared_ticket_revocation`. The positive
+  exact-cut and no-delivery control is `receiver_accepts_exact_once_without_delivery`.
+- Third-review counterexample, final owner-release COMMIT across close:
+  `final_owner_release_returns_only_opaque_audit_id`, which reopens the audit
+  record and checks close, later, next day and a verified receipt;
+  `receiver_clock_advance_during_proof_reads_is_reconciliation_only` covers
+  the receiver decision. No fixture proves physical external acceptance time.
+- Attributable recovery and conflicting outcomes:
+  `all_admissions_reconciled_and_retry_budget_not_reset`,
+  `reconciled_retry_preserves_budget_deadline_and_conflict_hold`, and
+  `late_conflicting_failure_counts_distinct_attempt_and_maximum`.
 - Original binding, evidence, actor, consumed-event and immutable-config cases:
   `candidate_evidence_and_event_binding_must_be_affirmative_and_exact`,
   `wrong_actor_path_partial_and_revocation_fail_closed`,
@@ -111,21 +135,28 @@ Retry-After minimum. Exhaustion, malformed retry
 metadata or stale concurrent scans hold; there is no hidden sleep or polling
 loop. Event `10694` is bootstrap-consumed, never an approval for a new handoff.
 
-The in-progress schema v4 adds one durable source owner and monotonically
+The in-progress schema v6 adds one durable source owner and monotonically
 fenced attempt generation per ledger. Registration, scan, claim proof and
 receipt verification reserve that same gate before adapter calls. A contender
 does not issue a source page; pending retry blocks claim even after its deadline
 until a complete eligible scan. Exact-attempt failures store their retry
 deadline and candidate dirty marker transactionally; a completed scan clears
 its own dirty marker and the shared retry state only within its watermark
-transaction. An interrupted owner survives reopen with no automatic expiry.
-Fixture-only `recover_source` requires affirmative exact-attempt proof of no
-I/O or an attributable failure. Unknown/conflicting outcome remains a hold;
+transaction. Each adapter read acquires a durable owner-fenced admission latch.
+An interrupted owner survives reopen with no automatic expiry. Fixture-only
+`recover_source` uses a separate injected verifier and currently releases only
+an exact attempt with zero admitted reads, or an independently verified
+quiescent attempt with a complete ordered account of every admitted read.
+Already recorded results must match; attributable retryable outcomes preserve
+the maximum deadline and one budget count per attempt. Identical recovery proof
+replays are idempotent; conflicting proof creates a durable uncertainty hold.
+Abandoned scans never advance the candidate watermark.
+Unknown/conflicting outcome remains a hold;
 a conflicting later failure conservatively extends the persisted deadline.
 The recovery verifier is an injected, untrusted-until-independently-verified
 boundary, not live operational authentication.
 
-`claim` requires a complete candidate-specific scan through the current instant,
+`claim` requires a complete candidate-specific scan at a fresh common cut,
 fresh independent adapter observations for every ticket and exact configured
 Roy account/status IDs, a post-binding, post-cutoff latest matching event,
 affirmative adapter verification linking that exact event and epoch to the
@@ -134,13 +165,14 @@ The ledger's monotonic revision fences bindings and completed scans (including
 same-bound rescans and shared-ticket history) against concurrent claim commits.
 It reserves one UTC window
 and one candidate in a transaction, incrementing a durable fence. No outside
-window catch-up or duplicate candidate/window claim is allowed. The returned
-stable ID, manifest, event IDs and fence are the only queue handoff intent;
-there is **no delivery side effect**. Treat any process interruption after a
-claim as ambiguous and reconcile externally before attempting any action.
-`mark_ambiguous` must be committed before any delivery attempt and records the
-attempt; `record_receipt` accepts only a receipt
-verified by the trusted reconciliation adapter and records it durably.
+window catch-up or duplicate candidate/window claim is allowed. The producer
+returns only a stable opaque audit ID, never a manifest, event payload, or
+delivery authorization. The offline fixture receiver resolves that ID against
+the ledger, independently checks exact candidate, fence, current proofs and
+time, then records at most one fixture acceptance. It has **no delivery side
+effect**. Any interruption or rejected proof requires reconciliation.
+`mark_ambiguous` records an ambiguous state; `record_receipt` accepts only a
+receipt verified by the trusted reconciliation adapter and records it durably.
 Unverified receipt or stale fence holds. This is not a claim of exactly-once
 external delivery: the receiver must deduplicate/reconcile the stable ID.
 `inspect_handoff` reopens the recorded intent and receipt for reconciliation;

@@ -175,14 +175,19 @@ def create_ledger(path: Path, config: dict) -> None:
               generation INTEGER NOT NULL, failures INTEGER NOT NULL, not_before TEXT,
               uncertain INTEGER NOT NULL CHECK(uncertain IN (0,1)));
             CREATE TABLE source_attempts(id TEXT PRIMARY KEY, generation INTEGER UNIQUE NOT NULL,
-              kind TEXT NOT NULL, candidate TEXT, started TEXT NOT NULL, outcome TEXT NOT NULL, result TEXT);
+              kind TEXT NOT NULL, candidate TEXT, started TEXT NOT NULL, outcome TEXT NOT NULL, result TEXT,
+              admitted INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE source_reports(attempt TEXT NOT NULL, report TEXT NOT NULL,
               PRIMARY KEY(attempt,report));
+            CREATE TABLE source_io(attempt TEXT NOT NULL, ordinal INTEGER NOT NULL,
+              outcome TEXT NOT NULL, result TEXT, PRIMARY KEY(attempt,ordinal));
+            CREATE TABLE source_recoveries(attempt TEXT PRIMARY KEY, proof TEXT NOT NULL);
+            CREATE TABLE source_retry_attempts(attempt TEXT PRIMARY KEY);
             INSERT INTO source_gate VALUES(1,NULL,0,0,NULL,0);
             CREATE TABLE handoffs(id TEXT PRIMARY KEY, candidate TEXT UNIQUE NOT NULL, window TEXT UNIQUE NOT NULL,
               fence INTEGER NOT NULL, state TEXT NOT NULL, events TEXT NOT NULL, attempts INTEGER NOT NULL,
               receipt TEXT, as_of TEXT NOT NULL, decision_at TEXT NOT NULL, window_end TEXT NOT NULL);
-            PRAGMA user_version=4;
+            PRAGMA user_version=6;
             COMMIT;
             """)
             db.execute("INSERT INTO metadata VALUES(1,?,?,?,0,0,NULL)",
@@ -195,7 +200,8 @@ def create_ledger(path: Path, config: dict) -> None:
 
 class Core:
     def __init__(self, path: Path, config: dict, source: Source, *,
-                 clock: Callable[[], str] | None = None, enabled: bool = False):
+                 clock: Callable[[], str] | None = None, enabled: bool = False,
+                 recovery_verifier: Callable | None = None):
         require(enabled is True, "disabled")
         require(isinstance(path, Path) and path.is_file() and not path.is_symlink(), "ledger-missing")
         validate_config(config)
@@ -204,16 +210,21 @@ class Core:
         stored_config = canonical(snapshot)
         snapshot["consumed_event_ids"] = tuple(snapshot["consumed_event_ids"])
         self.source, self._config, self.clock = source, MappingProxyType(snapshot), clock
+        self.recovery_verifier = recovery_verifier
+        # A ledger fence is necessary but not proof that another Core instance
+        # is the issuer. Recovery uses its separate verified boundary.
+        self._owned_source: set[tuple[str, int]] = set()
         try:
             self.db = sqlite3.connect(f"file:{path}?mode=rw", uri=True, isolation_level=None,
                                       timeout=0.1)
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA synchronous=FULL")
             require(self.db.execute("PRAGMA quick_check").fetchone()[0] == "ok", "ledger-corrupt")
-            require(self.db.execute("PRAGMA user_version").fetchone()[0] == 4, "ledger-schema")
+            require(self.db.execute("PRAGMA user_version").fetchone()[0] == 6, "ledger-schema")
             required_tables = {"metadata", "candidates", "bindings", "events", "completed_scans",
                                "retry_state", "handoffs", "source_gate", "source_attempts",
-                               "source_reports"}
+                               "source_reports", "source_io", "source_recoveries",
+                               "source_retry_attempts"}
             existing_tables = {row[0] for row in self.db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             require(required_tables <= existing_tables, "ledger-schema")
@@ -234,6 +245,8 @@ class Core:
             if gate[3] is not None:
                 timestamp(gate[3])
             require((gate[2] == 0) == (gate[3] is None), "ledger-corrupt")
+            require(self.db.execute("SELECT count(*) FROM source_retry_attempts").fetchone()[0]
+                    == gate[2], "ledger-corrupt")
             inflight = self.db.execute(
                 "SELECT id,generation FROM source_attempts WHERE outcome='in-flight'"
             ).fetchall()
@@ -245,9 +258,29 @@ class Core:
                 "OR outcome NOT IN ('in-flight','success','rejected','failure') "
                 "OR generation < 1 OR generation > ? "
                 "OR (outcome='in-flight' AND result IS NOT NULL) "
-                "OR (outcome<>'in-flight' AND result IS NULL)", (gate[1],)
+                "OR (outcome<>'in-flight' AND result IS NULL) "
+                "OR admitted < 0 OR active NOT IN (0,1) OR active > admitted "
+                "OR (outcome<>'in-flight' AND active<>0)", (gate[1],)
             ).fetchone()[0]
             require(invalid_attempts == 0, "ledger-corrupt")
+            bad_journal = self.db.execute(
+                "SELECT count(*) FROM source_attempts a WHERE "
+                "(SELECT count(*) FROM source_io i WHERE i.attempt=a.id)<>a.admitted "
+                "OR (SELECT count(*) FROM source_io i WHERE i.attempt=a.id "
+                "AND i.outcome='admitted')<>a.active "
+                "OR (a.admitted>0 AND ((SELECT min(ordinal) FROM source_io i "
+                "WHERE i.attempt=a.id)<>1 OR (SELECT max(ordinal) FROM source_io i "
+                "WHERE i.attempt=a.id)<>a.admitted))"
+            ).fetchone()[0]
+            require(bad_journal == 0, "ledger-corrupt")
+            bad_rows = self.db.execute(
+                "SELECT count(*) FROM source_io i LEFT JOIN source_attempts a ON i.attempt=a.id "
+                "WHERE a.id IS NULL OR i.ordinal<1 "
+                "OR i.outcome NOT IN ('admitted','complete','not-issued','retryable') "
+                "OR (i.outcome='admitted' AND i.result IS NOT NULL) "
+                "OR (i.outcome<>'admitted' AND i.result IS NULL)"
+            ).fetchone()[0]
+            require(bad_rows == 0, "ledger-corrupt")
             if gate[0] is not None:
                 owner = self.db.execute("SELECT generation,outcome FROM source_attempts WHERE id=?",
                                         (gate[0],)).fetchone()
@@ -292,7 +325,7 @@ class Core:
             if last is not None and current < timestamp(last):
                 denial = "clock-regression"
             else:
-                self.db.execute("UPDATE metadata SET last_clock=?,revision=revision+1 WHERE id=1", (now,))
+                self.db.execute("UPDATE metadata SET last_clock=? WHERE id=1", (now,))
                 if owner is not None or uncertain:
                     denial = "source-gate-held"
                 elif failures and kind != "scan":
@@ -306,10 +339,12 @@ class Core:
                     attempt = digest({"version": 1, "generation": generation, "kind": kind})
                     self.db.execute("UPDATE source_gate SET owner=?,generation=? WHERE id=1",
                                     (attempt, generation))
-                    self.db.execute("INSERT INTO source_attempts VALUES(?,?,?,?,?,?,NULL)",
+                    self.db.execute("INSERT INTO source_attempts VALUES(?,?,?,?,?,?,NULL,0,0)",
                                     (attempt, generation, kind, candidate, now, "in-flight"))
+                    self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
         if denial:
             raise Hold(denial)
+        self._owned_source.add((attempt, generation))
         return attempt, generation
 
     def finish_source(self, attempt: str, generation: int, outcome: str,
@@ -349,15 +384,14 @@ class Core:
                     require(timestamp(received) >= timestamp(row[3]), "clock-regression")
                     if not_before is not None:
                         deadline = max(deadline, timestamp(not_before))
-                    # One failure count per distinct attempt, even for multiple
-                    # conflicting reports about the same attempt.
-                    had_failure = row[4] == "failure" or self.db.execute(
-                        "SELECT 1 FROM source_reports WHERE attempt=? LIMIT 1", (attempt,)
-                    ).fetchone() is not None
+                    # Count each attempt once in the current retry episode.
+                    added = self.db.execute(
+                        "INSERT OR IGNORE INTO source_retry_attempts VALUES(?)", (attempt,)
+                    ).rowcount
                     self.db.execute("INSERT INTO source_reports VALUES(?,?)", (attempt, result))
                     self.db.execute(
                         "UPDATE source_gate SET failures=?,not_before=? WHERE id=1",
-                        (max(1, failures + (0 if had_failure else 1)),
+                        (failures + added,
                          deadline.isoformat().replace("+00:00", "Z")),
                     )
                 if not (existing_report is not None and uncertain == 1):
@@ -365,9 +399,22 @@ class Core:
                     self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
                 conflict = True
             else:
+                require((attempt, generation) in self._owned_source, "source-attempt-not-owner")
                 require(owner == attempt and current_generation == generation
                         and (uncertain == 0 or outcome == "failure"),
                         "source-attempt-not-owner")
+                admitted, active = self.db.execute(
+                    "SELECT admitted,active FROM source_attempts WHERE id=?", (attempt,)
+                ).fetchone()
+                require(active == 0, "source-io-unresolved")
+                observed_failures = self.db.execute(
+                    "SELECT result FROM source_io WHERE attempt=? AND outcome='retryable'",
+                    (attempt,)).fetchall()
+                if observed_failures:
+                    require(len(observed_failures) == 1 and outcome == "failure"
+                            and observed_failures[0][0] == canonical(
+                                {"received": received, "delay": delay}),
+                            "source-outcome-conflict")
                 if outcome == "failure":
                     require(timestamp(received) >= timestamp(row[3]), "clock-regression")
                     last = self.db.execute("SELECT last_clock FROM metadata WHERE id=1").fetchone()[0]
@@ -376,15 +423,18 @@ class Core:
                     if not_before is not None:
                         deadline = max(deadline, timestamp(not_before))
                     new_deadline = deadline.isoformat().replace("+00:00", "Z")
+                    added = self.db.execute(
+                        "INSERT OR IGNORE INTO source_retry_attempts VALUES(?)", (attempt,)
+                    ).rowcount
                     self.db.execute(
                         "UPDATE source_gate SET owner=NULL,failures=?,not_before=? WHERE id=1",
-                        (failures + 1, new_deadline),
+                        (failures + added, new_deadline),
                     )
                     if candidate is not None:
                         self.db.execute(
                             "INSERT INTO retry_state VALUES(?,?,?) ON CONFLICT(candidate) "
                             "DO UPDATE SET attempts=excluded.attempts,not_before=excluded.not_before",
-                            (candidate, failures + 1, new_deadline),
+                            (candidate, failures + added, new_deadline),
                         )
                 elif outcome == "success" and row[1] == "scan":
                     raise Hold("scan-requires-atomic-completion")
@@ -398,6 +448,13 @@ class Core:
 
     def recover_source(self, attempt: str, generation: int, proof: dict) -> None:
         """Accept fixture-verified no-I/O or failure evidence for this exact attempt."""
+        require(type(proof) is dict, "source-recovery-unverified")
+        if proof.get("outcome") in {"not-issued", "failure"}:
+            self._recover_zero(attempt, generation, proof)
+        else:
+            self._recover_admitted(attempt, generation, proof)
+
+    def _verify_recovery(self, attempt: str, generation: int, proof: dict) -> None:
         require(sha256sum(attempt) and type(generation) is int and generation > 0
                 and type(proof) is dict and proof.get("attempt") == attempt
                 and type(proof.get("generation")) is int and proof["generation"] == generation
@@ -407,25 +464,245 @@ class Core:
                     "attempt", "generation", "outcome", "verified"
                 }) or (outcome == "failure" and set(proof) == {
                     "attempt", "generation", "outcome", "verified", "received", "delay", "candidate"
-                }), "source-recovery-unverified")
-        verify = getattr(self.source, "verify_recovery", None)
+                }) or (outcome == "reconciled" and set(proof) == {
+                    "attempt", "generation", "outcome", "verified", "quiescent", "candidate", "reads"
+                } and proof["quiescent"] is True and type(proof["reads"]) is list),
+                "source-recovery-unverified")
+        verify = self.recovery_verifier
         require(callable(verify) and verify(attempt, generation, proof) is True,
                 "source-recovery-unverified")
-        if outcome == "not-issued":
-            self.finish_source(attempt, generation, "rejected")
-        else:
-            self.finish_source(attempt, generation, "failure", received=proof["received"],
-                               delay=proof["delay"], candidate=proof["candidate"])
 
-    def _read_source(self, operation: Callable, *args):
+    def _recover_zero(self, attempt: str, generation: int, proof: dict) -> None:
+        self._verify_recovery(attempt, generation, proof)
+        outcome = proof["outcome"]
+        require(outcome in {"not-issued", "failure"}, "source-recovery-unverified")
+        if outcome == "failure":
+            require(type(proof["delay"]) is int and 0 <= proof["delay"] <= 86400,
+                    "retry-after-invalid")
+            received = timestamp(proof["received"])
+            deadline = received + timedelta(seconds=proof["delay"])
+        conflict = False
+        with self.transaction():
+            row = self.db.execute(
+                "SELECT generation,candidate,started,outcome,admitted,active "
+                "FROM source_attempts WHERE id=?", (attempt,)).fetchone()
+            require(row is not None and row[0] == generation, "source-attempt-unknown")
+            if outcome == "failure":
+                require(proof["candidate"] == row[1], "source-candidate-mismatch")
+                require(received >= timestamp(row[2]), "clock-regression")
+            prior = self.db.execute("SELECT proof FROM source_recoveries WHERE attempt=?",
+                                    (attempt,)).fetchone()
+            if prior is not None:
+                if prior[0] == canonical(proof):
+                    return
+                gate = self.db.execute(
+                    "SELECT failures,not_before FROM source_gate WHERE id=1").fetchone()
+                if outcome == "failure":
+                    if gate[1] is not None:
+                        deadline = max(deadline, timestamp(gate[1]))
+                    added = self.db.execute(
+                        "INSERT OR IGNORE INTO source_retry_attempts VALUES(?)", (attempt,)
+                    ).rowcount
+                    self.db.execute("UPDATE source_gate SET failures=?,not_before=? WHERE id=1",
+                                    (gate[0] + added, deadline.isoformat().replace("+00:00", "Z")))
+                self.db.execute("UPDATE source_gate SET uncertain=1 WHERE id=1")
+                self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
+                conflict = True
+            else:
+                gate = self.db.execute(
+                    "SELECT owner,generation,failures,not_before,uncertain FROM source_gate WHERE id=1"
+                ).fetchone()
+                require(gate[0] == attempt and gate[1] == generation and gate[4] == 0
+                        and row[3] == "in-flight", "source-attempt-not-owner")
+                require(row[5] == 0, "source-io-unresolved")
+                require(row[4] == 0, "source-recovery-stale")
+                result = canonical({})
+                status = "rejected"
+                if outcome == "failure":
+                    if gate[3] is not None:
+                        deadline = max(deadline, timestamp(gate[3]))
+                    deadline_text = deadline.isoformat().replace("+00:00", "Z")
+                    added = self.db.execute(
+                        "INSERT OR IGNORE INTO source_retry_attempts VALUES(?)", (attempt,)
+                    ).rowcount
+                    self.db.execute("UPDATE source_gate SET failures=?,not_before=? WHERE id=1",
+                                    (gate[2] + added, deadline_text))
+                    if row[1] is not None:
+                        self.db.execute(
+                            "INSERT INTO retry_state VALUES(?,?,?) ON CONFLICT(candidate) "
+                            "DO UPDATE SET attempts=excluded.attempts,not_before=excluded.not_before",
+                            (row[1], gate[2] + added, deadline_text))
+                    last = self.db.execute("SELECT last_clock FROM metadata WHERE id=1").fetchone()[0]
+                    if last is None or received > timestamp(last):
+                        self.db.execute("UPDATE metadata SET last_clock=? WHERE id=1",
+                                        (proof["received"],))
+                    result = canonical({"received": proof["received"], "delay": proof["delay"],
+                                        "candidate": row[1]})
+                    status = "failure"
+                self.db.execute("UPDATE source_gate SET owner=NULL WHERE id=1")
+                self.db.execute("UPDATE source_attempts SET outcome=?,result=? WHERE id=?",
+                                (status, result, attempt))
+                self.db.execute("INSERT INTO source_recoveries VALUES(?,?)",
+                                (attempt, canonical(proof)))
+                self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
+        if conflict:
+            raise Hold("source-recovery-conflict")
+
+    def _recover_admitted(self, attempt: str, generation: int, proof: dict) -> None:
+        """Retire only a verified quiescent attempt with a complete per-read account."""
+        self._verify_recovery(attempt, generation, proof)
+        require(proof["outcome"] == "reconciled", "source-recovery-unverified")
+        reads = proof["reads"]
+        require(bool(reads), "source-recovery-incomplete")
+        parsed = []
+        failures = []
+        for index, item in enumerate(reads, 1):
+            require(type(item) is dict and type(item.get("ordinal")) is int
+                    and item["ordinal"] == index, "source-recovery-incomplete")
+            outcome = item.get("outcome")
+            if outcome in {"complete", "not-issued"}:
+                require(set(item) == {"ordinal", "outcome"}, "source-recovery-incomplete")
+                data = canonical({})
+            else:
+                require(outcome == "retryable"
+                        and set(item) == {"ordinal", "outcome", "received", "delay"}
+                        and type(item["delay"]) is int and 0 <= item["delay"] <= 86400,
+                        "source-recovery-incomplete")
+                received = timestamp(item["received"])
+                failures.append((received + timedelta(seconds=item["delay"]), item))
+                data = canonical({"received": item["received"], "delay": item["delay"]})
+            parsed.append((index, outcome, data))
+        conflict = False
+        with self.transaction():
+            attempt_row = self.db.execute(
+                "SELECT generation,candidate,started,outcome,admitted,active "
+                "FROM source_attempts WHERE id=?", (attempt,)
+            ).fetchone()
+            require(attempt_row is not None and attempt_row[0] == generation,
+                    "source-attempt-unknown")
+            require(proof["candidate"] == attempt_row[1], "source-candidate-mismatch")
+            require(all(timestamp(item["received"]) >= timestamp(attempt_row[2])
+                        for _, item in failures), "clock-regression")
+            prior = self.db.execute("SELECT proof FROM source_recoveries WHERE attempt=?",
+                                    (attempt,)).fetchone()
+            if prior is not None:
+                if prior[0] == canonical(proof):
+                    return
+                gate = self.db.execute(
+                    "SELECT failures,not_before FROM source_gate WHERE id=1").fetchone()
+                deadline = timestamp(gate[1]) if gate[1] is not None else None
+                if failures:
+                    proposed = max(item[0] for item in failures)
+                    deadline = proposed if deadline is None else max(deadline, proposed)
+                    added = self.db.execute(
+                        "INSERT OR IGNORE INTO source_retry_attempts VALUES(?)", (attempt,)
+                    ).rowcount
+                    self.db.execute(
+                        "UPDATE source_gate SET failures=?,not_before=? WHERE id=1",
+                        (gate[0] + added, deadline.isoformat().replace("+00:00", "Z")))
+                self.db.execute("UPDATE source_gate SET uncertain=1 WHERE id=1")
+                self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
+                conflict = True
+            else:
+                gate = self.db.execute(
+                    "SELECT owner,generation,failures,not_before,uncertain "
+                    "FROM source_gate WHERE id=1").fetchone()
+                require(gate[0] == attempt and gate[1] == generation and gate[4] == 0
+                        and attempt_row[3] == "in-flight", "source-attempt-not-owner")
+                journal = self.db.execute(
+                    "SELECT ordinal,outcome,result FROM source_io WHERE attempt=? ORDER BY ordinal",
+                    (attempt,)).fetchall()
+                require(len(journal) == attempt_row[4] == len(parsed)
+                        and sum(1 for _, state, _ in journal if state == "admitted") == attempt_row[5],
+                        "source-recovery-incomplete")
+                for stored, claimed in zip(journal, parsed):
+                    require(stored[0] == claimed[0] and
+                            (stored[1] == "admitted" or stored[1:] == claimed[1:]),
+                            "source-recovery-conflict")
+                for ordinal, outcome, data in parsed:
+                    self.db.execute(
+                        "UPDATE source_io SET outcome=?,result=? WHERE attempt=? AND ordinal=?",
+                        (outcome, data, attempt, ordinal))
+                result = canonical({})
+                status = "rejected"
+                if failures:
+                    proposed, strongest = max(failures, key=lambda item: item[0])
+                    if gate[3] is not None:
+                        proposed = max(proposed, timestamp(gate[3]))
+                    added = self.db.execute(
+                        "INSERT OR IGNORE INTO source_retry_attempts VALUES(?)", (attempt,)
+                    ).rowcount
+                    self.db.execute(
+                        "UPDATE source_gate SET failures=?,not_before=? WHERE id=1",
+                        (gate[2] + added, proposed.isoformat().replace("+00:00", "Z")))
+                    if attempt_row[1] is not None:
+                        self.db.execute(
+                            "INSERT INTO retry_state VALUES(?,?,?) ON CONFLICT(candidate) "
+                            "DO UPDATE SET attempts=excluded.attempts,not_before=excluded.not_before",
+                            (attempt_row[1], gate[2] + added, proposed.isoformat().replace("+00:00", "Z")))
+                    latest = max(timestamp(item["received"]) for _, item in failures)
+                    last = self.db.execute("SELECT last_clock FROM metadata WHERE id=1").fetchone()[0]
+                    if last is None or latest > timestamp(last):
+                        self.db.execute("UPDATE metadata SET last_clock=? WHERE id=1",
+                                        (latest.isoformat().replace("+00:00", "Z"),))
+                    result = canonical({"received": strongest["received"], "delay": strongest["delay"],
+                                        "candidate": attempt_row[1]})
+                    status = "failure"
+                self.db.execute("UPDATE source_gate SET owner=NULL WHERE id=1")
+                self.db.execute("UPDATE source_attempts SET active=0,outcome=?,result=? WHERE id=?",
+                                (status, result, attempt))
+                self.db.execute("INSERT INTO source_recoveries VALUES(?,?)", (attempt, canonical(proof)))
+                self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
+        if conflict:
+            raise Hold("source-recovery-conflict")
+
+    def _read_source(self, owner: tuple[str, int], operation: Callable, *args):
+        attempt, generation = owner
+        require(owner in self._owned_source, "source-attempt-not-owner")
+        with self.transaction():
+            require(self.db.execute(
+                "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
+            ).fetchone() == (attempt, generation, 0), "source-attempt-not-owner")
+            result = self.db.execute(
+                "UPDATE source_attempts SET admitted=admitted+1,active=1 "
+                "WHERE id=? AND generation=? AND outcome='in-flight' AND active=0",
+                (attempt, generation))
+            require(result.rowcount == 1, "source-io-unresolved")
+            ordinal = self.db.execute("SELECT admitted FROM source_attempts WHERE id=?",
+                                      (attempt,)).fetchone()[0]
+            self.db.execute("INSERT INTO source_io VALUES(?,?,'admitted',NULL)", (attempt, ordinal))
         try:
-            return operation(*args)
-        except Retryable:
-            raise
+            value = operation(*args)
+        except Retryable as failure:
+            require(type(failure.retry_after_seconds) is int
+                    and 0 <= failure.retry_after_seconds <= 86400, "retry-after-invalid")
+            failure.received_at = self.clock()
+            timestamp(failure.received_at)
+            value = failure
         except BaseException:
             # The caller cannot infer whether an interrupted adapter issued I/O.
             self._source_uncertain = True
             raise
+        with self.transaction():
+            require(self.db.execute(
+                "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
+            ).fetchone() == (attempt, generation, 0), "source-attempt-not-owner")
+            updated = self.db.execute(
+                "UPDATE source_attempts SET active=0 WHERE id=? AND generation=? "
+                "AND outcome='in-flight' AND active=1", (attempt, generation))
+            require(updated.rowcount == 1, "source-io-unresolved")
+            outcome = "retryable" if isinstance(value, Retryable) else "complete"
+            report = (canonical({"received": value.received_at,
+                                 "delay": value.retry_after_seconds})
+                      if isinstance(value, Retryable) else canonical({}))
+            updated = self.db.execute(
+                "UPDATE source_io SET outcome=?,result=? "
+                "WHERE attempt=? AND ordinal=? AND outcome='admitted'",
+                (outcome, report, attempt, ordinal))
+            require(updated.rowcount == 1, "source-io-unresolved")
+        if isinstance(value, Retryable):
+            raise value
+        return value
 
     @contextmanager
     def source_scope(self, kind: str, *, candidate: str | None = None):
@@ -434,7 +711,7 @@ class Core:
         try:
             yield attempt, generation
         except Retryable as failure:
-            received = self.clock()
+            received = failure.received_at
             self.finish_source(attempt, generation, "failure",
                                received=received, delay=failure.retry_after_seconds, candidate=candidate)
             raise Hold("retry-deferred") from None
@@ -452,26 +729,28 @@ class Core:
 
     def _complete_scan_source(self, attempt: str, generation: int) -> None:
         """Called only inside the complete-scan transaction."""
+        require((attempt, generation) in self._owned_source, "source-attempt-not-owner")
         row = self.db.execute(
             "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
         ).fetchone()
         require(row == (attempt, generation, 0), "source-attempt-not-owner")
         result = self.db.execute(
             "UPDATE source_attempts SET outcome='success',result=? "
-            "WHERE id=? AND generation=? AND kind='scan' AND outcome='in-flight'",
+            "WHERE id=? AND generation=? AND kind='scan' AND outcome='in-flight' AND active=0",
             (canonical({}), attempt, generation),
         )
         require(result.rowcount == 1, "source-attempt-not-owner")
         self.db.execute("UPDATE source_gate SET owner=NULL,failures=0,not_before=NULL WHERE id=1")
+        self.db.execute("DELETE FROM source_retry_attempts")
 
     def register(self, manifest: dict, bindings: dict, now: str) -> str:
-        with self.source_scope("register"):
-            return self._register(manifest, bindings, now)
+        with self.source_scope("register") as owner:
+            return self._register(manifest, bindings, now, owner)
 
-    def _register(self, manifest: dict, bindings: dict, now: str) -> str:
+    def _register(self, manifest: dict, bindings: dict, now: str, owner: tuple[str, int]) -> str:
         validate_manifest(manifest)
         t = timestamp(now)
-        verify_attestation(manifest, self._read_source(self.source.attest, manifest))
+        verify_attestation(manifest, self._read_source(owner, self.source.attest, manifest))
         candidate = digest(manifest)
         require(type(bindings) is dict and sorted(bindings) == manifest["tickets"], "bindings-incomplete")
         observations = {}
@@ -481,7 +760,7 @@ class Core:
                     and text(b["epoch"]) and sha256sum(b["evidence_digest"])
                     and text(b["evidence_revision"])
                     and timestamp(b["evidence_at"]) <= t, "binding-invalid")
-            o = self._read_source(self.source.observe, issue)
+            o = self._read_source(owner, self.source.observe, issue)
             require(type(o) is dict and o.get("conflicting_binding") is False
                     and o == {"issue": issue, "status": self.config["evidence_status"],
                     "epoch": b["epoch"], "evidence_digest": b["evidence_digest"],
@@ -529,7 +808,7 @@ class Core:
         for issue in m["tickets"]:
             cursor, cursors, ids = None, set(), set()
             for _ in range(self.config["max_pages"]):
-                page = self._read_source(self.source.history_page, issue, lower_text, upper, cursor)
+                page = self._read_source(owner, self.source.history_page, issue, lower_text, upper, cursor)
                 require(type(page) is dict and set(page) == {"events", "next", "complete", "as_of"}
                         and page["as_of"] == upper
                         and type(page["events"]) is list and type(page["complete"]) is bool,
@@ -567,41 +846,22 @@ class Core:
             self._complete_scan_source(*owner)
             self.db.execute("UPDATE metadata SET revision=revision+1 WHERE id=1")
 
-    def claim(self, candidate: str, now: str) -> dict:
-        with self.source_scope("claim", candidate=candidate) as owner:
-            intent = self._claim(candidate, now, owner)
-            denial = None
-            with self.transaction():
-                gate = self.db.execute(
-                    "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
-                ).fetchone()
-                if gate != (*owner, 0):
-                    denial = "source-attempt-not-owner"
-                else:
-                    observed = self.clock()
-                    try:
-                        current = timestamp(observed)
-                    except Hold:
-                        denial = "invalid-time"
-                if denial is None:
-                    last = self.db.execute("SELECT last_clock FROM metadata WHERE id=1").fetchone()[0]
-                    if last is not None and current < timestamp(last):
-                        denial = "clock-regression"
-                    else:
-                        self.db.execute("UPDATE metadata SET last_clock=? WHERE id=1", (observed,))
-                        if (current >= timestamp(intent["window_end"])
-                                or current - timestamp(intent["as_of"]) >= timedelta(seconds=30)):
-                            denial = "late-claim-reconciliation"
-                if denial:
+    def claim(self, candidate: str, now: str) -> str:
+        """Record a producer intent and return only its opaque audit identifier."""
+        handoff = None
+        try:
+            with self.source_scope("claim", candidate=candidate) as owner:
+                handoff = self._claim(candidate, now, owner)
+        except BaseException:
+            if handoff is not None:
+                with self.transaction():
                     self.db.execute(
-                        "UPDATE handoffs SET state='reconciliation-only' WHERE id=? AND fence=? "
-                        "AND state='claimed'", (intent["id"], intent["fence"])
-                    )
-            if denial:
-                raise Hold(denial)
-        return intent
+                        "UPDATE handoffs SET state='reconciliation-only' "
+                        "WHERE id=? AND candidate=? AND state='intent'", (handoff, candidate))
+            raise
+        return handoff
 
-    def _claim(self, candidate: str, now: str, owner: tuple[str, int]) -> dict:
+    def _claim(self, candidate: str, now: str, owner: tuple[str, int]) -> str:
         current = timestamp(self.clock())
         require(timestamp(now) == current, "caller-time-mismatch")
         observed_revision = self.db.execute("SELECT revision FROM metadata WHERE id=1").fetchone()[0]
@@ -620,7 +880,7 @@ class Core:
         require(start <= cut <= current and current - cut < timedelta(seconds=30), "proof-cut-invalid")
         require(self.db.execute("SELECT 1 FROM retry_state WHERE candidate=?", (candidate,)).fetchone()
                 is None, "candidate-scan-unresolved")
-        verify_attestation(m, self._read_source(self.source.attest, m, as_of), as_of)
+        verify_attestation(m, self._read_source(owner, self.source.attest, m, as_of), as_of)
         approvals = {}
         for issue in m["tickets"]:
             b = self.db.execute("SELECT epoch,evidence,evidence_revision,bound_at "
@@ -628,7 +888,7 @@ class Core:
                                 (issue, candidate)).fetchall()
             require(len(b) == 1, "binding-missing-or-ambiguous")
             epoch, evidence, revision, bound_at = b[0]
-            o = self._read_source(self.source.observe, issue, as_of)
+            o = self._read_source(owner, self.source.observe, issue, as_of)
             require(type(o) is dict and set(o) == {"issue", "status", "epoch", "evidence_digest",
                     "evidence_revision", "conflicting_binding", "revoked", "latest_event",
                     "history_complete_through", "candidate", "pam_digest", "binding_verified", "as_of"}
@@ -646,16 +906,21 @@ class Core:
             rows = [json.loads(x[0]) for x in self.db.execute(
                 "SELECT body FROM events WHERE issue=?", (issue,)).fetchall()]
             rows.sort(key=lambda x: (timestamp(x["at"]), x["id"]))
-            require(rows and len({x["at"] for x in rows}) == len(rows), "event-order-ambiguous")
-            e = rows[-1]
+            require(rows and len({timestamp(x["at"]) for x in rows}) == len(rows),
+                    "event-order-ambiguous")
+            require(not any(timestamp(x["at"]) > cut for x in rows),
+                    "newer-status-requires-scan")
+            at_cut = [event for event in rows if timestamp(event["at"]) <= cut]
+            require(at_cut, "approval-invalid")
+            e = at_cut[-1]
             require(e["from"] == self.config["evidence_status"] and
                     e["to"] == self.config["approved_status"] and e["actor"] == self.config["roy"]
                     and e["id"] == o["latest_event"]
                     and e["id"] not in self.config["consumed_event_ids"]
                     and timestamp(e["at"]) > timestamp(bound_at)
                     and timestamp(e["at"]) > timestamp(self.config["cutoff"])
-                    and timestamp(e["at"]) <= current, "approval-invalid")
-            proof = self._read_source(self.source.approval_binding, issue, e["id"], as_of)
+                    and timestamp(e["at"]) <= cut, "approval-invalid")
+            proof = self._read_source(owner, self.source.approval_binding, issue, e["id"], as_of)
             require(type(proof) is dict and proof.get("verified") is True and proof == {
                 "issue": issue, "event_id": e["id"], "candidate": candidate, "epoch": epoch,
                 "evidence_digest": evidence, "evidence_revision": revision,
@@ -692,70 +957,54 @@ class Core:
                     try:
                         self.db.execute(
                             "INSERT INTO handoffs VALUES(?,?,?,?,?,?,0,NULL,?,?,?)",
-                            (handoff, candidate, window, fence, "reconciliation-only", canonical(approvals),
+                            (handoff, candidate, window, fence, "intent", canonical(approvals),
                              as_of, decision_raw, end.isoformat().replace("+00:00", "Z")),
                         )
                     except sqlite3.IntegrityError:
                         raise Hold("window-already-claimed-reconcile") from None
         if denial:
             raise Hold(denial)
-        # The committed intent starts non-deliverable. A crash before this
-        # check therefore leaves only a reconciliation record.
-        post_denial = None
-        with self.transaction():
-            require(self.db.execute(
-                "SELECT owner,generation,uncertain FROM source_gate WHERE id=1"
-            ).fetchone() == (*owner, 0), "source-attempt-not-owner")
-            returned = timestamp(self.clock())
-            last = self.db.execute("SELECT last_clock FROM metadata WHERE id=1").fetchone()[0]
-            if returned < decision or (last is not None and returned < timestamp(last)):
-                post_denial = "clock-regression"
-            else:
-                self.db.execute("UPDATE metadata SET last_clock=? WHERE id=1",
-                                (returned.isoformat().replace("+00:00", "Z"),))
-                if not start <= returned < end or returned - cut >= timedelta(seconds=30):
-                    post_denial = "late-claim-reconciliation"
-                else:
-                    changed = self.db.execute(
-                        "UPDATE handoffs SET state='claimed' WHERE id=? AND fence=? "
-                        "AND state='reconciliation-only'", (handoff, fence))
-                    require(changed.rowcount == 1, "handoff-state-conflict")
-        if post_denial:
-            raise Hold(post_denial)
-        return {"id": handoff, "candidate": candidate, "window": window, "fence": fence,
-                "manifest": m, "events": approvals, "as_of": as_of,
-                "decision_at": decision_raw, "window_end": end.isoformat().replace("+00:00", "Z")}
+        return handoff
 
-    def fixture_receiver_check(self, intent: dict) -> None:
+    def fixture_receiver_check(self, handoff: str, *, candidate: str, fence: int) -> None:
         """Offline eligibility check, not a send or authentication mechanism.
 
         A real receiver must independently authenticate and enforce this contract
         at acceptance; a successful fixture call is not delivery authorization.
         """
-        require(type(intent) is dict and set(intent) == {
-            "id", "candidate", "window", "fence", "manifest", "events", "as_of",
-            "decision_at", "window_end"
-        } and sha256sum(intent["id"]) and sha256sum(intent["candidate"])
-                and type(intent["fence"]) is int and intent["fence"] > 0,
+        try:
+            self._fixture_receiver_check(handoff, candidate=candidate, fence=fence)
+        except Hold:
+            with self.transaction():
+                self.db.execute(
+                    "UPDATE handoffs SET state='reconciliation-only' "
+                    "WHERE id=? AND candidate=? AND fence=? AND state='intent'",
+                    (handoff, candidate, fence),
+                )
+            raise
+
+    def _fixture_receiver_check(self, handoff: str, *, candidate: str, fence: int) -> None:
+        require(sha256sum(handoff) and sha256sum(candidate)
+                and type(fence) is int and fence > 0,
                 "receiver-intent-invalid")
-        validate_manifest(intent["manifest"])
-        require(digest(intent["manifest"]) == intent["candidate"]
-                and intent["id"] == digest({"version": 1, "candidate": intent["candidate"],
-                                            "window": intent["window"]}),
-                "receiver-intent-invalid")
-        with self.source_scope("claim", candidate=intent["candidate"]) as owner:
+        with self.source_scope("claim", candidate=candidate) as owner:
             row = self.db.execute(
                 "SELECT candidate,window,fence,state,events,as_of,decision_at,window_end "
-                "FROM handoffs WHERE id=?", (intent["id"],)
+                "FROM handoffs WHERE id=?", (handoff,)
             ).fetchone()
-            require(row is not None and row == (
-                intent["candidate"], intent["window"], intent["fence"], "claimed",
-                canonical(intent["events"]), intent["as_of"], intent["decision_at"],
-                intent["window_end"]
-            ), "receiver-intent-mismatch")
+            require(row is not None and row[0] == candidate and row[2] == fence
+                    and row[3] == "intent", "receiver-intent-mismatch")
             stored = self.db.execute("SELECT manifest FROM candidates WHERE id=?",
-                                     (intent["candidate"],)).fetchone()
-            require(stored == (canonical(intent["manifest"]),), "receiver-intent-mismatch")
+                                     (candidate,)).fetchone()
+            require(stored is not None, "receiver-intent-mismatch")
+            manifest = json.loads(stored[0])
+            validate_manifest(manifest)
+            require(digest(manifest) == candidate
+                    and handoff == digest({"version": 1, "candidate": candidate, "window": row[1]}),
+                    "receiver-intent-mismatch")
+            intent = {"id": handoff, "candidate": candidate, "window": row[1], "fence": fence,
+                      "manifest": manifest, "events": json.loads(row[4]), "as_of": row[5],
+                      "decision_at": row[6], "window_end": row[7]}
             now = self.clock()
             current = timestamp(now)
             cut = timestamp(intent["as_of"])
@@ -769,7 +1018,7 @@ class Core:
                 with self.transaction():
                     self.db.execute(
                         "UPDATE handoffs SET state='reconciliation-only' "
-                        "WHERE id=? AND fence=? AND state='claimed'",
+                        "WHERE id=? AND fence=? AND state='intent'",
                         (intent["id"], intent["fence"]),
                     )
                 raise Hold("receiver-expired")
@@ -778,10 +1027,9 @@ class Core:
                     and self.db.execute("SELECT 1 FROM retry_state WHERE candidate=?",
                                         (intent["candidate"],)).fetchone() is None,
                     "receiver-scan-invalid")
-            manifest = intent["manifest"]
             require(type(intent["events"]) is dict
                     and sorted(intent["events"]) == manifest["tickets"], "receiver-intent-invalid")
-            verify_attestation(manifest, self._read_source(self.source.attest, manifest, now), now)
+            verify_attestation(manifest, self._read_source(owner, self.source.attest, manifest, now), now)
             for issue in manifest["tickets"]:
                 binding = self.db.execute(
                     "SELECT epoch,evidence,evidence_revision FROM bindings WHERE issue=? AND candidate=?",
@@ -790,7 +1038,13 @@ class Core:
                 require(len(binding) == 1, "receiver-binding-invalid")
                 epoch, evidence, revision = binding[0]
                 event = intent["events"][issue]
-                observation = self._read_source(self.source.observe, issue, now)
+                history = [json.loads(item[0]) for item in self.db.execute(
+                    "SELECT body FROM events WHERE issue=?", (issue,)).fetchall()]
+                require(history and len({timestamp(item["at"]) for item in history}) == len(history)
+                        and not any(timestamp(item["at"]) > cut for item in history)
+                        and max(history, key=lambda item: timestamp(item["at"]))["id"] == event,
+                        "receiver-newer-status")
+                observation = self._read_source(owner, self.source.observe, issue, now)
                 require(type(observation) is dict and observation == {
                     "issue": issue, "status": self.config["approved_status"], "epoch": epoch,
                     "evidence_digest": evidence, "evidence_revision": revision,
@@ -802,7 +1056,7 @@ class Core:
                     and observation["revoked"] is False and observation["binding_verified"] is True
                     and timestamp(observation["history_complete_through"]) >= current,
                     "receiver-observation-invalid")
-                proof = self._read_source(self.source.approval_binding, issue, event, now)
+                proof = self._read_source(owner, self.source.approval_binding, issue, event, now)
                 require(type(proof) is dict and proof == {
                     "issue": issue, "event_id": event, "candidate": intent["candidate"],
                     "epoch": epoch, "evidence_digest": evidence, "evidence_revision": revision,
@@ -829,16 +1083,21 @@ class Core:
                 if denial:
                     self.db.execute(
                         "UPDATE handoffs SET state='reconciliation-only' "
-                        "WHERE id=? AND fence=? AND state='claimed'",
+                        "WHERE id=? AND fence=? AND state='intent'",
                         (intent["id"], intent["fence"]),
                     )
+                else:
+                    updated = self.db.execute(
+                        "UPDATE handoffs SET state='fixture-accepted' "
+                        "WHERE id=? AND fence=? AND state='intent'", (handoff, fence))
+                    require(updated.rowcount == 1, "receiver-intent-mismatch")
             if denial:
                 raise Hold(denial)
 
     def mark_ambiguous(self, handoff: str, fence: int) -> None:
         with self.transaction():
             result = self.db.execute("UPDATE handoffs SET state='ambiguous',attempts=attempts+1 "
-                                     "WHERE id=? AND fence=? AND state='claimed'", (handoff, fence))
+                                     "WHERE id=? AND fence=? AND state='intent'", (handoff, fence))
             require(result.rowcount == 1, "handoff-state-conflict")
 
     def inspect_handoff(self, handoff: str) -> dict:
@@ -854,15 +1113,15 @@ class Core:
                 "receipt": row[6]}
 
     def record_receipt(self, handoff: str, fence: int, receipt: str) -> None:
-        with self.source_scope("receipt"):
-            self._record_receipt(handoff, fence, receipt)
+        with self.source_scope("receipt") as owner:
+            self._record_receipt(handoff, fence, receipt, owner)
 
-    def _record_receipt(self, handoff: str, fence: int, receipt: str) -> None:
+    def _record_receipt(self, handoff: str, fence: int, receipt: str, owner: tuple[str, int]) -> None:
         require(text(receipt), "receipt-invalid")
         row = self.db.execute("SELECT candidate,state FROM handoffs WHERE id=? AND fence=?",
                               (handoff, fence)).fetchone()
         require(row is not None and row[1] in {"ambiguous", "reconciliation-only"}
-                and self._read_source(self.source.verify_receipt, handoff, row[0], receipt) is True,
+                and self._read_source(owner, self.source.verify_receipt, handoff, row[0], receipt) is True,
                 "receipt-unverified")
         with self.transaction():
             result = self.db.execute("UPDATE handoffs SET state='received',receipt=? "

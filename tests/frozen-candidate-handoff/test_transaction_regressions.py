@@ -1,7 +1,6 @@
 """Deterministic red tests for the adjudicated URL-36 transaction rework."""
 import tempfile
 import unittest
-import copy
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -32,6 +31,12 @@ class TransactionRegressions(unittest.TestCase):
     def tearDown(self):
         self.engine.close()
         self.tmp.cleanup()
+
+    def receive(self, intent, *, candidate=None, fence=None):
+        audit = self.engine.inspect_handoff(intent)
+        return self.engine.fixture_receiver_check(
+            intent, candidate=self.candidate if candidate is None else candidate,
+            fence=audit["fence"] if fence is None else fence)
 
     def test_overlapping_scan_must_not_issue_a_source_page(self):
         original = self.source.history_page
@@ -112,8 +117,8 @@ class TransactionRegressions(unittest.TestCase):
         self.source.latest_through = self.source.now
         self.engine.scan(self.candidate, self.source.now)
         intent = self.engine.claim(self.candidate, self.source.now)
-        self.assertEqual(intent["window"], "2026-11-30")
-        self.engine.fixture_receiver_check(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["window"], "2026-11-30")
+        self.receive(intent)
 
     def test_new_day_does_not_reuse_old_scan(self):
         self.engine.scan(self.candidate, f.NOW)
@@ -122,21 +127,22 @@ class TransactionRegressions(unittest.TestCase):
             self.engine.claim(self.candidate, self.source.now)
         self.source.latest_through = self.source.now
         self.engine.scan(self.candidate, self.source.now)
-        self.assertEqual(self.engine.claim(self.candidate, self.source.now)["window"], "2026-12-01")
+        intent = self.engine.claim(self.candidate, self.source.now)
+        self.assertEqual(self.engine.inspect_handoff(intent)["window"], "2026-12-01")
 
     def test_reconciled_late_intent_cannot_be_carried_to_next_day(self):
         self.engine.scan(self.candidate, f.NOW)
         intent = self.engine.claim(self.candidate, f.NOW)
         self.source.now = "2026-11-30T12:10:00Z"
         with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
-            self.engine.fixture_receiver_check(intent)
+            self.receive(intent)
         self.engine.close()
         self.source.now = "2026-12-01T12:00:00Z"
         self.source.latest_through = self.source.now
         self.engine = f.core.Core(self.path, f.CONFIG, self.source,
                                   clock=lambda: self.source.now, enabled=True)
         with self.assertRaises(f.core.Hold):
-            self.engine.fixture_receiver_check(intent)
+            self.receive(intent)
         self.engine.scan(self.candidate, self.source.now)
         with self.assertRaisesRegex(f.core.Hold, "window-already-claimed-reconcile"):
             self.engine.claim(self.candidate, self.source.now)
@@ -148,7 +154,7 @@ class TransactionRegressions(unittest.TestCase):
         self.source.now = "2026-11-30T12:00:29.999999Z"
         self.source.latest_through = self.source.now
         intent = self.engine.claim(self.candidate, self.source.now)
-        self.engine.fixture_receiver_check(intent)
+        self.receive(intent)
 
     def test_crash_before_failure_commit_preserves_owner_and_watermark(self):
         attempt, generation = self.engine.reserve_source("scan", candidate=self.candidate)
@@ -250,22 +256,22 @@ class TransactionRegressions(unittest.TestCase):
     def test_window_closes_after_decision_commit_no_deliverable_return(self):
         self.engine.scan(self.candidate, f.NOW)
         transaction = self.engine.transaction
-        count = 0
 
         @contextmanager
         def controlled_transaction():
-            nonlocal count
-            count += 1
-            number = count
+            before = self.engine.db.execute("SELECT count(*) FROM handoffs").fetchone()[0]
             with transaction():
                 yield
-            if number == 2:
+            after = self.engine.db.execute("SELECT count(*) FROM handoffs").fetchone()[0]
+            if before == 0 and after == 1:
                 self.source.now = "2026-11-30T12:10:00Z"
 
         self.engine.transaction = controlled_transaction
-        with self.assertRaisesRegex(f.core.Hold, "late-claim-reconciliation"):
-            self.engine.claim(self.candidate, f.NOW)
+        intent = self.engine.claim(self.candidate, f.NOW)
         self.engine.transaction = transaction
+        self.assertIsInstance(intent, str)
+        with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
+            self.receive(intent)
         row = self.engine.db.execute("SELECT id,fence,state FROM handoffs").fetchone()
         self.assertEqual(row[2], "reconciliation-only")
         with self.assertRaisesRegex(f.core.Hold, "handoff-state-conflict"):
@@ -276,62 +282,65 @@ class TransactionRegressions(unittest.TestCase):
     def test_window_closes_after_decision_before_commit(self):
         self.engine.scan(self.candidate, f.NOW)
         transaction = self.engine.transaction
-        count = 0
         @contextmanager
         def controlled_transaction():
-            nonlocal count
-            count += 1
-            number = count
+            before = self.engine.db.execute("SELECT count(*) FROM handoffs").fetchone()[0]
             with transaction():
                 yield
-                if number == 2:
+                after = self.engine.db.execute("SELECT count(*) FROM handoffs").fetchone()[0]
+                if before == 0 and after == 1:
                     self.source.now = "2026-11-30T12:10:00Z"
         self.engine.transaction = controlled_transaction
-        with self.assertRaisesRegex(f.core.Hold, "late-claim-reconciliation"):
-            self.engine.claim(self.candidate, f.NOW)
+        intent = self.engine.claim(self.candidate, f.NOW)
+        self.engine.transaction = transaction
+        self.assertIsInstance(intent, str)
+        with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
+            self.receive(intent)
         self.assertEqual(self.engine.db.execute("SELECT state FROM handoffs").fetchone()[0],
                          "reconciliation-only")
 
     def test_window_closes_while_waiting_for_post_commit_lock(self):
         self.engine.scan(self.candidate, f.NOW)
+        intent = self.engine.claim(self.candidate, f.NOW)
         transaction = self.engine.transaction
-        count = 0
 
         @contextmanager
         def controlled_transaction():
-            nonlocal count
-            count += 1
-            if count == 3:
+            row = self.engine.db.execute(
+                "SELECT kind,admitted,active FROM source_attempts ORDER BY generation DESC LIMIT 1"
+            ).fetchone()
+            if row == ("claim", 5, 0):
                 self.source.now = "2026-11-30T12:10:00Z"
             with transaction():
                 yield
 
         self.engine.transaction = controlled_transaction
-        with self.assertRaisesRegex(f.core.Hold, "late-claim-reconciliation"):
-            self.engine.claim(self.candidate, f.NOW)
+        with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
+            self.receive(intent)
         self.assertEqual(self.engine.db.execute("SELECT state FROM handoffs").fetchone()[0],
                          "reconciliation-only")
 
     def test_window_closes_after_postcheck_commit_before_return(self):
         self.engine.scan(self.candidate, f.NOW)
         transaction = self.engine.transaction
-        count = 0
 
         @contextmanager
         def controlled_transaction():
-            nonlocal count
-            count += 1
-            number = count
             with transaction():
                 yield
-            if number == 3:
+            row = self.engine.db.execute(
+                "SELECT kind,outcome FROM source_attempts ORDER BY generation DESC LIMIT 1"
+            ).fetchone()
+            if row == ("claim", "success"):
                 self.source.now = "2026-11-30T12:10:00Z"
 
         self.engine.transaction = controlled_transaction
-        with self.assertRaises(f.core.Hold):
-            self.engine.claim(self.candidate, f.NOW)
-        self.assertNotEqual(self.engine.db.execute("SELECT state FROM handoffs").fetchone()[0],
-                            "claimed")
+        intent = self.engine.claim(self.candidate, f.NOW)
+        self.engine.transaction = transaction
+        self.assertIsInstance(intent, str)
+        with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
+            self.receive(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "reconciliation-only")
 
     def test_late_failure_before_final_check_reconciles_committed_intent(self):
         self.engine.scan(self.candidate, f.NOW)
@@ -341,15 +350,14 @@ class TransactionRegressions(unittest.TestCase):
         other = f.core.Core(self.path, f.CONFIG, self.source,
                             clock=lambda: self.source.now, enabled=True)
         transaction = self.engine.transaction
-        count = 0
+        triggered = []
         @contextmanager
         def controlled_transaction():
-            nonlocal count
-            count += 1
-            number = count
             with transaction():
                 yield
-            if number == 3:
+            row = self.engine.db.execute("SELECT state FROM handoffs").fetchone()
+            if row == ("intent",) and not triggered:
+                triggered.append(True)
                 with self.assertRaisesRegex(f.core.Hold, "source-outcome-conflict"):
                     other.finish_source(attempt, generation, "failure", received=f.NOW,
                                         delay=60, candidate=self.candidate)
@@ -357,6 +365,7 @@ class TransactionRegressions(unittest.TestCase):
         try:
             with self.assertRaises(f.core.Hold):
                 self.engine.claim(self.candidate, f.NOW)
+            self.assertEqual(triggered, [True])
             self.assertEqual(self.engine.db.execute("SELECT state FROM handoffs").fetchone()[0],
                              "reconciliation-only")
         finally:
@@ -365,53 +374,72 @@ class TransactionRegressions(unittest.TestCase):
     def test_receiver_checks_exact_fresh_intent_and_rejects_tampering(self):
         self.engine.scan(self.candidate, f.NOW)
         intent = self.engine.claim(self.candidate, f.NOW)
-        self.assertIsNone(self.engine.fixture_receiver_check(intent))
-        for key, value in (("candidate", "b" * 64), ("fence", intent["fence"] + 1),
-                           ("events", {"T-1": "other", "T-2": "event"})):
-            with self.subTest(key=key):
-                altered = copy.deepcopy(intent)
-                altered[key] = value
-                with self.assertRaises(f.core.Hold):
-                    self.engine.fixture_receiver_check(altered)
+        audit = self.engine.inspect_handoff(intent)
+        with self.assertRaises(f.core.Hold):
+            self.receive(intent, candidate="b" * 64)
+        with self.assertRaises(f.core.Hold):
+            self.receive(intent, fence=audit["fence"] + 1)
+        self.assertIsNone(self.receive(intent))
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "fixture-accepted")
+        with self.assertRaisesRegex(f.core.Hold, "receiver-intent-mismatch"):
+            self.receive(intent)
 
     def test_receiver_rejects_revocation_and_wrong_evidence(self):
         self.engine.scan(self.candidate, f.NOW)
         intent = self.engine.claim(self.candidate, f.NOW)
         self.source.revoked = True
         with self.assertRaisesRegex(f.core.Hold, "receiver-observation-invalid"):
-            self.engine.fixture_receiver_check(intent)
+            self.receive(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "reconciliation-only")
         self.source.revoked = False
+        with self.assertRaisesRegex(f.core.Hold, "receiver-intent-mismatch"):
+            self.receive(intent)
+
+    def test_receiver_rejects_wrong_evidence(self):
+        self.engine.scan(self.candidate, f.NOW)
+        intent = self.engine.claim(self.candidate, f.NOW)
         self.source.evidence = "b" * 64
         with self.assertRaisesRegex(f.core.Hold, "receiver-observation-invalid"):
-            self.engine.fixture_receiver_check(intent)
+            self.receive(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "reconciliation-only")
+
+    def test_receiver_rejects_tampered_persisted_event(self):
+        self.engine.scan(self.candidate, f.NOW)
+        intent = self.engine.claim(self.candidate, f.NOW)
+        self.engine.db.execute("UPDATE handoffs SET events=? WHERE id=?",
+                               ('{"T-1":"other","T-2":"event"}', intent))
+        with self.assertRaisesRegex(f.core.Hold, "receiver-newer-status"):
+            self.receive(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "reconciliation-only")
 
     def test_receiver_rejects_late_or_stale_and_marks_reconciliation(self):
         self.engine.scan(self.candidate, f.NOW)
         intent = self.engine.claim(self.candidate, f.NOW)
         self.source.now = "2026-11-30T12:00:30Z"
         with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
-            self.engine.fixture_receiver_check(intent)
-        self.assertEqual(self.engine.inspect_handoff(intent["id"])["state"], "reconciliation-only")
+            self.receive(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "reconciliation-only")
         self.source.now = "2026-11-30T12:10:00Z"
         with self.assertRaises(f.core.Hold):
-            self.engine.fixture_receiver_check(intent)
-        self.engine.record_receipt(intent["id"], intent["fence"], "verified-queue-receipt")
-        self.assertEqual(self.engine.inspect_handoff(intent["id"])["state"], "received")
+            self.receive(intent)
+        fence = self.engine.inspect_handoff(intent)["fence"]
+        self.engine.record_receipt(intent, fence, "verified-queue-receipt")
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "received")
 
     def test_receiver_rejects_ambiguous_intent(self):
         self.engine.scan(self.candidate, f.NOW)
         intent = self.engine.claim(self.candidate, f.NOW)
-        self.engine.mark_ambiguous(intent["id"], intent["fence"])
+        self.engine.mark_ambiguous(intent, self.engine.inspect_handoff(intent)["fence"])
         with self.assertRaisesRegex(f.core.Hold, "receiver-intent-mismatch"):
-            self.engine.fixture_receiver_check(intent)
+            self.receive(intent)
 
     def test_receiver_at_exact_close_reconciles_without_delivery(self):
         self.engine.scan(self.candidate, f.NOW)
         intent = self.engine.claim(self.candidate, f.NOW)
         self.source.now = "2026-11-30T12:10:00Z"
         with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
-            self.engine.fixture_receiver_check(intent)
-        self.assertEqual(self.engine.inspect_handoff(intent["id"])["state"], "reconciliation-only")
+            self.receive(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "reconciliation-only")
 
     def test_receiver_clock_advance_during_proof_reads_is_reconciliation_only(self):
         self.engine.scan(self.candidate, f.NOW)
@@ -420,8 +448,8 @@ class TransactionRegressions(unittest.TestCase):
             self.source, "now", "2026-11-30T12:10:00Z"
         )
         with self.assertRaisesRegex(f.core.Hold, "receiver-expired"):
-            self.engine.fixture_receiver_check(intent)
-        self.assertEqual(self.engine.inspect_handoff(intent["id"])["state"], "reconciliation-only")
+            self.receive(intent)
+        self.assertEqual(self.engine.inspect_handoff(intent)["state"], "reconciliation-only")
 
     def test_interrupted_owner_survives_reopen_requires_exact_verified_recovery(self):
         attempt, fence = self.engine.reserve_source("scan", candidate=self.candidate)
@@ -434,7 +462,7 @@ class TransactionRegressions(unittest.TestCase):
         proof = {"attempt": attempt, "generation": fence, "outcome": "not-issued", "verified": True}
         with self.assertRaisesRegex(f.core.Hold, "source-recovery-unverified"):
             self.engine.recover_source(attempt, fence, proof)
-        self.source.verify_recovery = lambda identity, generation, value: (
+        self.engine.recovery_verifier = lambda identity, generation, value: (
             identity == attempt and generation == fence and value == proof
         )
         with self.assertRaisesRegex(f.core.Hold, "source-recovery-unverified"):
@@ -453,7 +481,8 @@ class TransactionRegressions(unittest.TestCase):
             self.engine.claim(self.candidate, f.NOW)
         self.engine.scan(self.candidate, self.source.now)
         self.source.latest_through = self.source.now
-        self.assertEqual(self.engine.claim(self.candidate, self.source.now)["candidate"], self.candidate)
+        intent = self.engine.claim(self.candidate, self.source.now)
+        self.assertEqual(self.engine.inspect_handoff(intent)["candidate"], self.candidate)
 
     def test_failure_replay_is_idempotent_conflict_holds_and_keeps_stricter_deadline(self):
         attempt, fence = self.engine.reserve_source("scan", candidate=self.candidate)
@@ -570,7 +599,8 @@ class TransactionRegressions(unittest.TestCase):
         self.source.latest_through = self.source.now
         self.engine.scan(self.candidate, self.source.now)
         self.assertTrue(calls)
-        self.assertEqual(self.engine.claim(self.candidate, self.source.now)["candidate"], self.candidate)
+        intent = self.engine.claim(self.candidate, self.source.now)
+        self.assertEqual(self.engine.inspect_handoff(intent)["candidate"], self.candidate)
 
     def test_unknown_schema_fails_closed(self):
         self.engine.close()
@@ -585,7 +615,7 @@ class TransactionRegressions(unittest.TestCase):
         finally:
             # Reopen the fixture solely so tearDown can close the same handle.
             db = sqlite3.connect(self.path)
-            db.execute("PRAGMA user_version=4")
+            db.execute("PRAGMA user_version=6")
             db.close()
             self.engine = f.core.Core(self.path, f.CONFIG, self.source,
                                       clock=lambda: self.source.now, enabled=True)
@@ -611,13 +641,13 @@ class TransactionRegressions(unittest.TestCase):
     def test_decision_clock_after_write_lock_denies_at_close(self):
         self.engine.scan(self.candidate, f.NOW)
         transaction = self.engine.transaction
-        count = 0
 
         @contextmanager
         def controlled_transaction():
-            nonlocal count
-            count += 1
-            if count == 2:
+            row = self.engine.db.execute(
+                "SELECT kind,admitted,active FROM source_attempts ORDER BY generation DESC LIMIT 1"
+            ).fetchone()
+            if row == ("claim", 5, 0):
                 self.source.now = "2026-11-30T12:10:00Z"
             with transaction():
                 yield
@@ -630,21 +660,23 @@ class TransactionRegressions(unittest.TestCase):
     def test_invalid_time_before_return_is_reconciliation_only(self):
         self.engine.scan(self.candidate, f.NOW)
         transaction = self.engine.transaction
-        count = 0
 
         @contextmanager
         def controlled_transaction():
-            nonlocal count
-            count += 1
-            number = count
             with transaction():
                 yield
-            if number == 3:
+            row = self.engine.db.execute(
+                "SELECT kind,outcome FROM source_attempts ORDER BY generation DESC LIMIT 1"
+            ).fetchone()
+            if row == ("claim", "success"):
                 self.source.now = "invalid"
 
         self.engine.transaction = controlled_transaction
+        intent = self.engine.claim(self.candidate, f.NOW)
+        self.engine.transaction = transaction
+        self.assertIsInstance(intent, str)
         with self.assertRaisesRegex(f.core.Hold, "invalid-time"):
-            self.engine.claim(self.candidate, f.NOW)
+            self.receive(intent)
         self.assertEqual(self.engine.db.execute("SELECT state FROM handoffs").fetchone()[0],
                          "reconciliation-only")
 
@@ -668,7 +700,7 @@ class TransactionRegressions(unittest.TestCase):
         )
         proof = {"attempt": attempt, "generation": fence, "outcome": "failure",
                  "verified": True, "received": f.NOW, "delay": 60, "candidate": self.candidate}
-        self.source.verify_recovery = lambda identity, generation, value: (
+        self.engine.recovery_verifier = lambda identity, generation, value: (
             identity == attempt and generation == fence and value == proof
         )
         self.engine.recover_source(attempt, fence, proof)

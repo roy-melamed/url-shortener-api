@@ -179,20 +179,21 @@ class CoreTests(unittest.TestCase):
     def test_approval_claim_receipt_restart_and_duplicate(self):
         candidate = self.ready()
         claim = self.engine.claim(candidate, NOW)
-        self.assertEqual(claim["events"], {"T-1": "event", "T-2": "event"})
-        self.engine.mark_ambiguous(claim["id"], claim["fence"])
+        audit = self.engine.inspect_handoff(claim)
+        self.assertEqual(audit["events"], {"T-1": "event", "T-2": "event"})
+        self.engine.mark_ambiguous(claim, audit["fence"])
         self.engine.close()
         self.engine = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
-        self.assertEqual(self.engine.inspect_handoff(claim["id"])["state"], "ambiguous")
+        self.assertEqual(self.engine.inspect_handoff(claim)["state"], "ambiguous")
         with self.assertRaisesRegex(core.Hold, "window-already-claimed-reconcile"):
             self.engine.claim(candidate, NOW)
         with self.assertRaisesRegex(core.Hold, "receipt-unverified"):
-            self.engine.record_receipt(claim["id"], claim["fence"], "unverified")
-        self.engine.record_receipt(claim["id"], claim["fence"], "verified-queue-receipt")
+            self.engine.record_receipt(claim, audit["fence"], "unverified")
+        self.engine.record_receipt(claim, audit["fence"], "verified-queue-receipt")
         row = self.engine.db.execute("SELECT state,attempts,receipt FROM handoffs").fetchone()
         self.assertEqual(row, ("received", 1, "verified-queue-receipt"))
         with self.assertRaisesRegex(core.Hold, "handoff-state-conflict"):
-            self.engine.mark_ambiguous(claim["id"], claim["fence"])
+            self.engine.mark_ambiguous(claim, audit["fence"])
 
     def test_wrong_actor_path_partial_and_revocation_fail_closed(self):
         candidate = self.register()
@@ -249,7 +250,7 @@ class CoreTests(unittest.TestCase):
         def try_claim():
             engine = core.Core(self.path, CONFIG, self.source, clock=lambda: self.source.now, enabled=True)
             try:
-                return engine.claim(candidate, NOW)["id"]
+                return engine.claim(candidate, NOW)
             except core.Hold:
                 return None
             finally:
@@ -330,7 +331,8 @@ class CoreTests(unittest.TestCase):
         self.source.status = "approved"
         self.engine.scan(first, NOW)
         self.engine.scan(second, NOW)
-        self.assertEqual(self.engine.claim(second, NOW)["events"], {"T-3": "event"})
+        claim = self.engine.claim(second, NOW)
+        self.assertEqual(self.engine.inspect_handoff(claim)["events"], {"T-3": "event"})
 
     def test_candidate_evidence_and_event_binding_must_be_affirmative_and_exact(self):
         for changes in ({"candidate": "b" * 64}, {"pam_digest": "b" * 64},
@@ -357,7 +359,8 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(core.Hold, "approval-binding-unverified"):
             self.engine.claim(candidate, NOW)
         self.source.proof_remove = None
-        self.assertEqual(self.engine.claim(candidate, NOW)["candidate"], candidate)
+        claim = self.engine.claim(candidate, NOW)
+        self.assertEqual(self.engine.inspect_handoff(claim)["candidate"], candidate)
 
     def test_missing_or_changed_ref_base_and_manifest_proof_holds(self):
         for changes in ({"ref": "refs/frozen/wrong"}, {"main": ONE}, {"tree": ONE},
