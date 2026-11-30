@@ -109,8 +109,9 @@ describe('QR downloads', () => {
     const f = await fixture();
     const png = await f.get('', f.jwt);
     expect(png.statusCode).toBe(200);
-    expect(png.headers['content-type']).toMatch(/^image\/png/);
+    expect(png.headers['content-type']).toBe('image/png');
     expect(png.headers['content-disposition']).toBe('attachment; filename="qr.png"');
+    expect(png.headers['cache-control']).toBe('no-store');
     const image = PNG.sync.read(png.rawPayload);
     expect(decode(new Uint8ClampedArray(image.data), image.width, image.height)?.data).toBe(
       f.link.shortUrl,
