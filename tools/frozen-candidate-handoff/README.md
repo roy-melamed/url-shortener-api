@@ -5,6 +5,71 @@ connector, credentials, scheduler, network client, delivery client, GitHub
 mutation, merge or deployment operation. No activation is authorized by this
 implementation. Michael owns any later operational verification and promotion.
 
+**Review and activation boundary:** the fixture correction requires independent
+exact-head review and the documented acceptance and activation gates. The
+fixture checks are not permission to deploy or activate anything.
+
+`fixture_receiver_check` revalidates the exact ledger intent and injected
+source proofs against the fixture clock. It is not a receiver, authentication,
+transport or delivery permission. A future independently authenticated receiver
+must enforce identity, current proofs and time at acceptance: neither a returned
+intent nor any finite series of earlier clock samples proves a later acceptance
+is timely.
+
+### Offline regression map
+
+The tests are in `tests/frozen-candidate-handoff`. Names below omit the `test_`
+prefix; they describe fixture evidence, not production properties.
+
+- Original binding, evidence, actor, consumed-event and immutable-config cases:
+  `candidate_evidence_and_event_binding_must_be_affirmative_and_exact`,
+  `wrong_actor_path_partial_and_revocation_fail_closed`,
+  `policy_is_validated_and_immutable_after_open`, and
+  `known_bootstrap_event_is_never_replayed`.
+- Same-bound and shared-ticket revocation: `same_bound_concurrent_revocation_scan_invalidates_claim`
+  and `shared_ticket_other_candidate_scan_invalidates_stale_claim`.
+- Page/replay, retry receipt and restart: `pagination_failure_does_not_advance`,
+  `failure_receipt_time_controls_retry_after_across_restart`,
+  `retry_exhaustion_survives_restart`, and
+  `approval_claim_receipt_restart_and_duplicate`.
+- Shared-source contenders and claim denial: `overlapping_scan_must_not_issue_a_source_page`,
+  `different_candidate_contender_issues_no_pages`,
+  `gate_serializes_real_read_boundaries_across_connections`,
+  `claim_must_not_bypass_pending_retry`, and
+  `retry_blocks_claim_even_after_deadline_until_fresh_scan`.
+- Exact attempts, deadline order and stale completion:
+  `two_attributable_failures_preserve_max_in_both_arrival_orders`,
+  `failure_replay_is_idempotent_conflict_holds_and_keeps_stricter_deadline`,
+  `late_failure_after_success_stays_fail_closed_on_reopen`,
+  `stale_success_and_failure_cannot_clear_current_owner`,
+  `before_exact_after_deadline_scan_and_claim`, and
+  `public_success_cannot_clear_retry_without_complete_scan`.
+- Interrupted operation and recovery: `interrupted_owner_survives_reopen_requires_exact_verified_recovery`,
+  `issued_io_interruption_survives_reopen_without_progress`,
+  `crash_before_failure_commit_preserves_owner_and_watermark`,
+  `recovery_of_verified_failure_preserves_deadline_and_budget`, and
+  `unknown_schema_fails_closed`.
+- Window, proof cut, regression and restart:
+  `claim_at_window_last_instant_with_fresh_cut`,
+  `cut_freshness_exactly_30_seconds_is_denied`,
+  `future_scan_cut_and_freshness_just_below_30_seconds`,
+  `missing_or_mixed_scan_and_proof_cuts_hold`,
+  `window_close_observed_during_read_persists_across_restart`, and
+  `new_day_does_not_reuse_old_scan`.
+- Decision/commit/return: `decision_clock_after_write_lock_denies_at_close`,
+  `window_closes_after_decision_before_commit`,
+  `window_closes_after_decision_commit_no_deliverable_return`,
+  `window_closes_while_waiting_for_post_commit_lock`,
+  `window_closes_after_postcheck_commit_before_return`, and
+  `invalid_time_before_return_is_reconciliation_only`.
+- Receiver and late receipts:
+  `receiver_checks_exact_fresh_intent_and_rejects_tampering`,
+  `receiver_rejects_revocation_and_wrong_evidence`,
+  `receiver_at_exact_close_reconciles_without_delivery`,
+  `receiver_clock_advance_during_proof_reads_is_reconciliation_only`,
+  `receiver_rejects_ambiguous_intent`, and
+  `reconciled_late_intent_cannot_be_carried_to_next_day`.
+
 ## Interfaces and trust boundaries
 
 `create_ledger(path, config)` is explicit one-time initialization. The caller
@@ -45,6 +110,20 @@ failure receipt, not the earlier scan bound; callers must respect the persisted
 Retry-After minimum. Exhaustion, malformed retry
 metadata or stale concurrent scans hold; there is no hidden sleep or polling
 loop. Event `10694` is bootstrap-consumed, never an approval for a new handoff.
+
+The in-progress schema v4 adds one durable source owner and monotonically
+fenced attempt generation per ledger. Registration, scan, claim proof and
+receipt verification reserve that same gate before adapter calls. A contender
+does not issue a source page; pending retry blocks claim even after its deadline
+until a complete eligible scan. Exact-attempt failures store their retry
+deadline and candidate dirty marker transactionally; a completed scan clears
+its own dirty marker and the shared retry state only within its watermark
+transaction. An interrupted owner survives reopen with no automatic expiry.
+Fixture-only `recover_source` requires affirmative exact-attempt proof of no
+I/O or an attributable failure. Unknown/conflicting outcome remains a hold;
+a conflicting later failure conservatively extends the persisted deadline.
+The recovery verifier is an injected, untrusted-until-independently-verified
+boundary, not live operational authentication.
 
 `claim` requires a complete candidate-specific scan through the current instant,
 fresh independent adapter observations for every ticket and exact configured

@@ -54,7 +54,7 @@ class Source:
         self.attestation_changes = {}
         self.epoch = "epoch"
 
-    def attest(self, m):
+    def attest(self, m, as_of=None):
         self.candidate = core.digest(m)
         result = {
             "repository": m["repository"], "project": m["project"], "ref": m["ref"],
@@ -64,10 +64,12 @@ class Source:
             "immutable_ref": True, "baseline_content_included": True, "complete_net_new": True,
             "pam_evidence_digest": m["pam"]["digest"],
         }
+        if as_of is not None:
+            result["as_of"] = as_of
         result.update(self.attestation_changes)
         return result
 
-    def observe(self, issue):
+    def observe(self, issue, as_of=None):
         base = {"issue": issue, "status": self.status, "epoch": self.epoch,
                 "evidence_digest": self.evidence, "evidence_revision": self.revision,
                 "conflicting_binding": issue == self.bad_issue, "candidate": self.candidate,
@@ -76,6 +78,8 @@ class Source:
             base["evidence_at"] = BOUND
         else:
             base.update(revoked=self.revoked, latest_event=self.latest, history_complete_through=self.latest_through)
+            if as_of is not None:
+                base["as_of"] = as_of
         base.update(self.observation_changes)
         return base
 
@@ -85,11 +89,11 @@ class Source:
                 self.now = self.failure_received_at
             raise core.Retryable(60)
         if self.page_mode == "partial":
-            return {"events": [], "next": "same", "complete": False}
+            return {"events": [], "next": "same", "complete": False, "as_of": upper}
         if self.page_mode == "two-pages" and cursor is None:
-            return {"events": [], "next": "next", "complete": False}
+            return {"events": [], "next": "next", "complete": False, "as_of": upper}
         if self.page_mode == "missing" and issue == "T-2":
-            return {"events": [], "next": None, "complete": True}
+            return {"events": [], "next": None, "complete": True, "as_of": upper}
         e = {"id": "event", "issue": issue, "from": "ev", "to": "approved",
              "actor": "roy-id", "at": self.event_time}
         if self.page_mode == "wrong-actor":
@@ -102,14 +106,18 @@ class Source:
         if self.page_mode == "revoked-event":
             events = [{"id": "revocation", "issue": issue, "from": "approved",
                        "to": "ev", "actor": "another-id", "at": "2026-11-30T11:59:00Z"}]
-        return {"events": events, "next": None, "complete": True}
+        events = [event for event in events
+                  if core.timestamp(lower) <= core.timestamp(event["at"]) <= core.timestamp(upper)]
+        return {"events": events, "next": None, "complete": True, "as_of": upper}
 
-    def approval_binding(self, issue, event_id):
+    def approval_binding(self, issue, event_id, as_of=None):
         if self.on_binding:
             self.on_binding(issue)
         proof = {"issue": issue, "event_id": event_id, "candidate": self.candidate,
                  "epoch": "epoch", "evidence_digest": self.evidence,
                  "evidence_revision": self.revision, "pam_digest": DIGEST, "verified": True}
+        if as_of is not None:
+            proof["as_of"] = as_of
         proof.update(self.proof_changes)
         if self.proof_remove:
             proof.pop(self.proof_remove)
@@ -211,6 +219,7 @@ class CoreTests(unittest.TestCase):
             self.engine.claim(candidate, NOW)
 
     def test_page_failure_no_watermark_and_retry_after(self):
+        self.source.now = APPROVED
         candidate = self.register()
         self.source.page_mode = "failure"
         self.source.now = APPROVED
@@ -270,6 +279,7 @@ class CoreTests(unittest.TestCase):
         self.source.invalid_attestation = True
         with self.assertRaisesRegex(core.Hold, "repository-evidence-mismatch"):
             self.engine.claim(candidate, NOW)
+        self.source.now = "2026-11-30T12:11:00Z"
         with self.assertRaisesRegex(core.Hold, "outside-window"):
             self.engine.claim(candidate, "2026-11-30T12:11:00Z")
 
@@ -295,6 +305,7 @@ class CoreTests(unittest.TestCase):
             self.engine.claim(candidate, NOW)
 
     def test_retry_exhaustion_survives_restart(self):
+        self.source.now = APPROVED
         candidate = self.register()
         self.source.page_mode = "failure"
         self.source.now = APPROVED
@@ -388,6 +399,7 @@ class CoreTests(unittest.TestCase):
             core.Core(self.path, invalid, self.source, clock=lambda: self.source.now, enabled=True)
 
     def test_failure_receipt_time_controls_retry_after_across_restart(self):
+        self.source.now = APPROVED
         candidate = self.register()
         self.source.now = APPROVED
         self.source.page_mode = "failure"
@@ -419,7 +431,7 @@ class CoreTests(unittest.TestCase):
                 self.source.page_mode = "ok"
                 other.close()
         self.source.on_binding = rescan_after_last_read
-        with self.assertRaisesRegex(core.Hold, "stale-claim"):
+        with self.assertRaisesRegex(core.Hold, "source-gate-held"):
             self.engine.claim(candidate, NOW)
         self.assertEqual(triggered, [True])
         self.assertEqual(self.engine.db.execute("SELECT count(*) FROM handoffs").fetchone()[0], 0)
@@ -448,7 +460,7 @@ class CoreTests(unittest.TestCase):
                 self.source.page_mode = "ok"
                 other.close()
         self.source.on_binding = rescan_shared_issue
-        with self.assertRaisesRegex(core.Hold, "stale-claim"):
+        with self.assertRaisesRegex(core.Hold, "source-gate-held"):
             self.engine.claim(first, NOW)
         self.assertEqual(triggered, [True])
         self.assertEqual(self.engine.db.execute("SELECT count(*) FROM handoffs").fetchone()[0], 0)
