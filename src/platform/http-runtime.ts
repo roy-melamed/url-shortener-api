@@ -23,6 +23,7 @@ import { createPool } from './db.ts';
 import { processRequestLimiter } from './process-request-limiter.ts';
 import { DatabaseReadiness } from './readiness.ts';
 import type { LocalMetricReporter } from './local-metrics.ts';
+import type { LocalTracing } from './local-tracing.ts';
 
 /** Shared composition root for local and Lambda entrypoints.
  * The default remains verifier-only. Account signing and mail require explicit
@@ -43,6 +44,7 @@ export function buildRuntimeApp(
   instrument?: (app: FastifyInstance) => void,
   accountOptions?: RuntimeAccountOptions,
   metrics?: LocalMetricReporter,
+  tracing?: LocalTracing,
 ) {
   const config = loadConfig(environment);
   let verifier: JoseAccessTokenVerifier;
@@ -124,6 +126,7 @@ export function buildRuntimeApp(
   const app = buildApp({
     config,
     metrics,
+    tracing,
     readiness: () => readiness.check(),
     accounts: accountDependencies
       ? new PasswordAccounts({

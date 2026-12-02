@@ -59,9 +59,12 @@ import {
   type ErrorDetail,
 } from './platform/errors.ts';
 import type { LocalMetricReporter } from './platform/local-metrics.ts';
+import type { LocalTracing } from './platform/local-tracing.ts';
 
 export interface BuildAppOptions {
   config: AppConfig;
+  /** Explicit local tracer; disabled unless supplied by the caller. */
+  tracing?: LocalTracing;
   /** Explicit local synchronous sink; no exporter or implicit runtime activation. */
   metrics?: LocalMetricReporter;
   /** Explicit, bounded dependency probe; absent from standalone app fixtures. */
@@ -145,6 +148,7 @@ function mapError(error: unknown): MappedError {
  */
 export function buildApp({
   config,
+  tracing,
   metrics,
   readiness,
   logger,
@@ -171,6 +175,12 @@ export function buildApp({
   const emitCompletion = requestCompletionEmitter(baseLogger as AppLogger);
   const errors = new WeakMap<object, MappedError['code']>();
   const completed = new WeakSet<object>();
+  const watchTraceClose = (request: FastifyRequest, reply: FastifyReply) => {
+    if (!tracing) return;
+    reply.raw.once('close', () => {
+      if (!reply.raw.writableFinished) tracing.end(request, 0);
+    });
+  };
   const complete = (
     request: FastifyRequest,
     reply: FastifyReply,
@@ -178,6 +188,7 @@ export function buildApp({
   ) => {
     if (completed.has(request)) return;
     completed.add(request);
+    tracing?.end(request, reply.statusCode);
     metrics?.record(
       request.routeOptions?.url,
       reply.statusCode,
@@ -233,6 +244,8 @@ export function buildApp({
     // response while observing finish via the same exactly-once completion gate.
     frameworkErrors(error, request, reply) {
       const started = performance.now();
+      tracing?.start(request, undefined, request.method);
+      watchTraceClose(request, reply);
       const rejected =
         error.code === 'FST_ERR_BAD_URL' || error.code === 'FST_ERR_MAX_PARAM_LENGTH';
       const status = rejected ? (error.code === 'FST_ERR_BAD_URL' ? 400 : 414) : 500;
@@ -255,6 +268,12 @@ export function buildApp({
     },
   });
   instrument?.(app);
+
+  if (tracing)
+    app.addHook('onRequest', async (request, reply) => {
+      tracing.start(request, request.routeOptions?.url, request.method);
+      watchTraceClose(request, reply);
+    });
 
   // ONE canonical completion, independent of diagnostic level/child bindings.
   app.addHook('onResponse', async (request, reply) => {
@@ -299,8 +318,15 @@ export function buildApp({
     status: 'ok',
   }));
   if (readiness)
-    app.get('/readyz', { schema: contractSchema(routeSchemas.ready) }, async () => {
-      if (!(await readiness())) throw new AppError(503, 'INTERNAL', 'Service unavailable.');
+    app.get('/readyz', { schema: contractSchema(routeSchemas.ready) }, async (request) => {
+      const child = tracing?.startReadiness(request);
+      let ready = false;
+      try {
+        ready = await readiness();
+      } finally {
+        tracing?.endReadiness(child, ready);
+      }
+      if (!ready) throw new AppError(503, 'INTERNAL', 'Service unavailable.');
       return { status: 'ok' };
     });
 
