@@ -89,7 +89,7 @@ Use the assigned name for subsequent prompts and monitoring.
 - Never guess pane IDs.
 - Never launch an agent into an occupied pane.
 - Never assume `agent_prompt_stalled` means the prompt was not delivered.
-- Inspect the target pane before retrying a prompt.
+- Check the assigned session for delivery before considering another prompt.
 - Use the agent's configured model.
 - If launching or monitoring fails, report the failure rather than silently performing Jim's work.
 
@@ -116,19 +116,20 @@ user-driven: the agent completes, goes idle, and nothing advances until
 the human intervenes. That reads as a hang even when every agent is
 healthy.
 
-Before dispatch, record the assigned pane, session ID and state-change sequence.
-Check the session and its artifacts for the same task, revision and expected
-result. Monitor an existing handoff, or verify its result if it has finished.
-Let an unrelated active turn settle before submitting new work.
+Before dispatch, check the candidate ticket and all its blocking prerequisites
+with `python3 scripts/squad_handoff.py check ISSUE [--depends-on ISSUE ...]`
+(repeat the flag for each dependency). A clear result covers provider holds
+only. Verify approved scope, dependencies, role and all ordinary workflow gates.
+Record the live named agent's pane, session ID, state_change_seq and completion_seq
+from `herdr agent get ROLE`. Inspect the session for the same task, revision
+and expected result. Monitor an existing delivery and let unrelated active work
+settle before submitting. Never submit into a blocked pane.
 
-For a new handoff, submit once with
-`herdr agent prompt <PANE_ID> <text> --wait --timeout <ms>`. The default wait
-accepts `idle`, `done` and `blocked`. Use a background command for long waits.
-
-1. Check that the result belongs to the assigned session. On `blocked`, read
-   `herdr agent read <PANE_ID> --source visible` to identify the pending
-   question, permission or error. Follow the applicable recovery rule in
-   `AGENTS.md`. On `idle` or `done`, verify the final response for this handoff.
+1. For a new handoff, submit once with `herdr agent prompt PANE TEXT --wait
+   --timeout MS`. The default accepts idle, done and blocked. Subsequent waits
+   use `herdr agent wait PANE --timeout MS` without sending input. Record the
+   delivered OpenCode user message ID. On blocked, inspect the assigned pane,
+   session and worktree to distinguish a question, permission, quota or error.
 2. Verify Jira status, linked deliverables, artifacts/commits on disk, and
    required submitted GitHub reviews. Check attribution only when a Jira
    milestone comment is warranted; do not require comments for every handoff.
@@ -149,13 +150,31 @@ explicitly with a `DECISION NEEDED:` line naming the options. A passive
 progress report while an agent is working is never an acceptable place
 to stop.
 
-A timeout or `agent_prompt_stalled` leaves delivery uncertain. Inspect the
-assigned session and its worktree before deciding what to do. If the handoff
-is running, wait without sending another prompt. If delivery is still unclear,
-hold that handoff and report the uncertainty. Resubmit only when you have
-verified that the prompt was never delivered and the operation is permitted.
-On an explicit provider policy refusal, preserve the worktree, record the
-affected handoff once, and continue eligible independent work under `AGENTS.md`.
+A timeout, stalled submission or missing final marker requires reconciliation.
+Read the recipient's actual request and subsequent response. Keep an uncertain
+handoff on hold. Resubmit only after positively verifying non-delivery and
+continued authorization. A delivered request with an incomplete result needs
+disposition against its artifacts.
+
+For a failed turn, inspect both the sender and the recipient. From outside
+the failed turn, run `python3 scripts/squad_handoff.py observe ROLE ISSUE TURN`
+with the initiating OpenCode user or synthetic background-result message ID
+in that role's live session. Verify the issue from the request before binding it.
+For an active handoff, start the same observation in a separate shell with
+`--wait-seconds 300` as soon as the initiating message is known. The observer
+can finish while either model is stopped. A timeout leaves the same turn pending.
+Herdr reports a blocked pane through its lifecycle hook. Recording the refusal
+requires an observer already watching that exact turn, or an external operator
+running the command after the stop. A recipient observer covers only that
+recipient turn. The sender’s subsequent background-result turn has its own ID.
+The helper records a structured refusal once in private VM state, even when
+both the assistant and idle records carry the error. It returns 2 for a
+refusal, another stop, or an unconfirmed outcome. Follow AGENTS.md for the
+specific cause. An unavailable inspection leaves the handoff pending.
+Preserve the affected worktree and provider response at its original message
+ID. Leave refused work and its dependents on hold for authorized disposition.
+Continue checking independent, authorized tickets in their existing assigned
+sessions. Never replay or reroute the refused operation to clear the queue.
 
 ## Safety
 
