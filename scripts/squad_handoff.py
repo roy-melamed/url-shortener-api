@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -18,8 +19,8 @@ class Blocked(RuntimeError):
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-SESSION_DB = Path.home() / ".local/share/opencode/opencode.db"
-STATE_DIR = Path.home() / ".local/state/squad-handoffs"
+SESSION_DB = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "opencode/opencode.db"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "squad-handoffs"
 
 
 def work_key(value):
@@ -80,6 +81,12 @@ def open_ledger(directory):
         session TEXT NOT NULL, turn TEXT NOT NULL, work TEXT NOT NULL, agent TEXT NOT NULL,
         pane TEXT NOT NULL, evidence TEXT NOT NULL, reason TEXT NOT NULL,
         recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(session, turn))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS handoffs (
+        work TEXT NOT NULL, worker TEXT NOT NULL, operation TEXT NOT NULL,
+        sender_session TEXT NOT NULL, sender_pane TEXT NOT NULL, sender_call TEXT NOT NULL,
+        job TEXT NOT NULL UNIQUE, worker_session TEXT NOT NULL, worker_turn TEXT,
+        followup TEXT, outcome TEXT NOT NULL DEFAULT 'arming',
+        PRIMARY KEY(work, worker, operation))""")
     return db
 
 
@@ -120,6 +127,131 @@ def held_work(ledger, work, dependencies):
     )]
 
 
+def assigned(role):
+    reply = subprocess.run([str(HERDR), "agent", "get", role], capture_output=True,
+                           text=True, check=True, timeout=30)
+    row = json.loads(reply.stdout)["result"]["agent"]
+    if row["name"] != role or row["agent"] != "opencode":
+        raise Blocked("assigned pane identity unavailable")
+    return row
+
+
+def shell_job(source, session):
+    # The documented exec invocation retains the shell PID. OpenCode publishes
+    # it together with the job ID when the shell tool enters background mode.
+    since = int(time.time() * 1000) - 30000
+    deadline = time.monotonic() + 10
+    while True:
+        rows = source.execute("""
+            SELECT p.message_id,json_extract(p.data,'$.state.metadata.shellID')
+            FROM session_part p JOIN session_v2 s ON s.id=p.session_id
+            WHERE p.session_id=? AND s.agent='michael' AND s.directory=? AND s.parent_id IS NULL
+              AND p.type='tool' AND p.time_updated>=? AND json_extract(p.data,'$.name')='shell'
+              AND json_extract(p.data,'$.state.input.background')=1
+              AND json_extract(p.data,'$.state.metadata.pid')=?
+        """, (session, str(PROJECT), since, os.getpid())).fetchall()
+        if len(rows) == 1 and rows[0][1]:
+            return rows[0]
+        if len(rows) > 1 or time.monotonic() >= deadline:
+            raise Blocked("could not bind this process to one Michael background shell job")
+        time.sleep(0.1)
+
+
+def follow(source, ledger, job):
+    work, sender, pane, call = ledger.execute(
+        "SELECT work,sender_session,sender_pane,sender_call FROM handoffs WHERE job=?", (job,)
+    ).fetchone()
+    start, = source.execute("SELECT seq FROM session_message WHERE session_id=? AND id=?",
+                            (sender, call)).fetchone()
+    with ledger:
+        ledger.execute("UPDATE handoffs SET outcome='armed' WHERE job=? AND outcome='arming'", (job,))
+    # A background result is emitted after the dispatch process exits. This
+    # process has its own session and no inherited shell pipes.
+    while True:
+        if not SESSION_DB.is_file():
+            raise Blocked("OpenCode session database is unavailable")
+        row = source.execute("""
+            SELECT id FROM session_message WHERE session_id=? AND seq>? AND type='synthetic'
+              AND json_extract(data,'$.metadata.source')='shell'
+              AND json_extract(data,'$.metadata.jobID')=?
+              AND json_extract(data,'$.metadata.shellID')=? ORDER BY seq LIMIT 1
+        """, (sender, start, job, job)).fetchone()
+        if row:
+            break
+        time.sleep(1)
+    turn = row[0]
+    with ledger:
+        ledger.execute("UPDATE handoffs SET followup=? WHERE job=?", (turn, job))
+    while True:
+        if not SESSION_DB.is_file():
+            raise Blocked("OpenCode session database is unavailable")
+        result = observe(source, ledger, "michael", pane, sender, turn, work)
+        if result["outcome"] != "pending":
+            with ledger:
+                ledger.execute("UPDATE handoffs SET outcome=? WHERE job=?", (result["outcome"], job))
+            return
+        time.sleep(1)
+
+
+def dispatch(source, ledger, args):
+    prompt = sys.stdin.read().strip()
+    if not prompt or args.timeout_ms <= 0:
+        raise Blocked("dispatch requires a worker assignment and a positive timeout")
+    sender = assigned("michael")
+    worker = assigned(args.worker)
+    sender_id = sender["agent_session"]["value"]
+    worker_id = worker["agent_session"]["value"]
+    call, job = shell_job(source, sender_id)
+    if not source.execute("""
+        SELECT 1 FROM session_v2 WHERE id=? AND agent=? AND directory=? AND parent_id IS NULL
+    """, (worker_id, args.worker, str(PROJECT))).fetchone():
+        raise Blocked("worker session identity mismatch")
+    if worker["agent_status"] not in ("idle", "done"):
+        raise Blocked("worker pane is unavailable")
+    with ledger:
+        ledger.execute("BEGIN IMMEDIATE")
+        if held_work(ledger, args.work, args.depends_on):
+            raise Blocked("work or prerequisite is on hold")
+        saved = ledger.execute("""
+            INSERT INTO handoffs(work,worker,operation,sender_session,sender_pane,sender_call,
+                                 job,worker_session) VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(work,worker,operation) DO NOTHING
+        """, (args.work, args.worker, args.operation, sender_id, sender["pane_id"], call,
+              job, worker_id))
+        if not saved.rowcount:
+            raise Blocked("handoff already reserved; inspect its existing receipt")
+    observer = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_follow", job],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    deadline = time.monotonic() + 10
+    while ledger.execute("SELECT outcome FROM handoffs WHERE job=?", (job,)).fetchone()[0] != "armed":
+        if observer.poll() is not None or time.monotonic() >= deadline:
+            raise Blocked("follow-up observer failed to arm; no assignment submitted")
+        time.sleep(0.05)
+    current = assigned(args.worker)
+    if (current["pane_id"] != worker["pane_id"] or current["agent_session"]["value"] != worker_id
+            or current["agent_status"] not in ("idle", "done")):
+        raise Blocked("worker binding or availability changed; no assignment submitted")
+    marker = f"[squad handoff {job}]"
+    assignment = f"{prompt}\n\n{marker}"
+    # A failed or ambiguous submission keeps its reservation. Never resend.
+    reply = subprocess.run([str(HERDR), "agent", "prompt", worker["pane_id"], assignment,
+                            "--wait", "--timeout", str(args.timeout_ms)],
+                           capture_output=True, timeout=args.timeout_ms / 1000 + 10)
+    receipt = source.execute("""
+        SELECT id FROM session_message WHERE session_id=? AND type='user'
+          AND rtrim(replace(json_extract(data,'$.text'),char(13),''),char(32,9,10))=?
+        ORDER BY seq LIMIT 1
+    """, (worker_id, assignment)).fetchone()
+    if not receipt:
+        raise Blocked("delivery unconfirmed; inspect the reserved handoff")
+    with ledger:
+        ledger.execute("UPDATE handoffs SET worker_turn=? WHERE job=?", (receipt[0], job))
+    result = observe(source, ledger, args.worker, worker["pane_id"], worker_id, receipt[0], args.work)
+    print(json.dumps(dict(result, sender_session=sender_id, sender_call=call, job=job)))
+    return 0 if reply.returncode == 0 and result["outcome"] == "settled" else 2
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -132,6 +264,14 @@ def main():
     check = commands.add_parser("check", help="check a candidate and its prerequisites for holds")
     check.add_argument("work", type=work_key)
     check.add_argument("--depends-on", type=work_key, action="append", default=[])
+    send = commands.add_parser("dispatch", help="submit a worker handoff and arm follow-up observation")
+    send.add_argument("work", type=work_key)
+    send.add_argument("worker", choices=[role for role in AGENTS if role != "michael"])
+    send.add_argument("operation", help="stable stage and revision for this assignment")
+    send.add_argument("--depends-on", type=work_key, action="append", default=[])
+    send.add_argument("--timeout-ms", type=int, default=300000)
+    watcher = commands.add_parser("_follow", help=argparse.SUPPRESS)
+    watcher.add_argument("job")
     args = parser.parse_args()
     ledger = open_ledger(STATE_DIR)
     try:
@@ -139,14 +279,20 @@ def main():
             holds = held_work(ledger, args.work, args.depends_on)
             print(json.dumps({"work": args.work, "held_by": holds}))
             return 2 if holds else 0
-        reply = subprocess.run([str(HERDR), "agent", "get", args.agent], capture_output=True,
-                               text=True, check=True, timeout=30)
-        row = json.loads(reply.stdout)["result"]["agent"]
-        if row["name"] != args.agent or row["agent"] != "opencode":
-            raise Blocked("assigned pane identity unavailable")
-        session = row["agent_session"]["value"]
         source = sqlite3.connect(SESSION_DB.as_uri() + "?mode=ro", uri=True)
         try:
+            if args.action == "dispatch":
+                return dispatch(source, ledger, args)
+            if args.action == "_follow":
+                try:
+                    follow(source, ledger, args.job)
+                except Exception:
+                    with ledger:
+                        ledger.execute("UPDATE handoffs SET outcome='observer-error' WHERE job=?", (args.job,))
+                    raise
+                return 0
+            row = assigned(args.agent)
+            session = row["agent_session"]["value"]
             result = monitor(source, ledger, args.agent, row["pane_id"], session,
                              args.turn, args.work, args.wait_seconds)
         finally:

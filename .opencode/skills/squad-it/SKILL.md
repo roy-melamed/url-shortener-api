@@ -80,7 +80,7 @@ Use the assigned name for subsequent prompts and monitoring.
 4. Parse the new pane ID from `.result.pane.pane_id`.
 5. Start the full TUI in that pane with `herdr pane run <JIM_PANE_ID> "opencode"`, then select Jim's configured agent in the TUI. For a previously saved Jim conversation, resume the exact recorded ID with `scripts/restore-ai-squad.sh --agent jim`.
 6. Wait for Herdr to detect Jim using `herdr agent list`; verify the reported session ID and current `idle`/`working`/`blocked` state.
-7. Send Jim the approved PRD path using `herdr agent prompt`.
+7. Send Jim the approved PRD path through the handoff command below.
 8. Monitor Jim's progress using `herdr agent get` and `herdr agent read`.
 9. Verify the requirements file exists before advancing.
 
@@ -125,11 +125,23 @@ from `herdr agent get ROLE`. Inspect the session for the same task, revision
 and expected result. Monitor an existing delivery and let unrelated active work
 settle before submitting. Never submit into a blocked pane.
 
-1. For a new handoff, submit once with `herdr agent prompt PANE TEXT --wait
-   --timeout MS`. The default accepts idle, done and blocked. Subsequent waits
-   use `herdr agent wait PANE --timeout MS` without sending input. Record the
-   delivered OpenCode user message ID. On blocked, inspect the assigned pane,
-   session and worktree to distinguish a question, permission, quota or error.
+1. From Michael’s assigned OpenCode session, submit each new worker assignment
+   with the shell tool in **background mode**. Use `exec` so OpenCode’s recorded
+   shell PID identifies this dispatch. Supply the assignment on standard input:
+
+   ```sh
+   exec python3 scripts/squad_handoff.py dispatch ISSUE ROLE OPERATION <<'ASSIGNMENT'
+   Assignment, revision, required evidence and final marker.
+   ASSIGNMENT
+   ```
+
+   Use the same operation key for the same stage and revision on every attempt.
+   Include each blocking prerequisite with `--depends-on ISSUE`. The command
+   binds Michael’s live session and shell call to its background job ID, reserves
+   the assignment and starts a detached observer before submitting to the worker.
+   Herdr waits for idle, done or blocked. Verify the returned worker session and
+   request ID, final marker and durable evidence. An uncertain result or a
+   duplicate reservation requires inspection. Never fall back to a raw prompt.
 2. Verify Jira status, linked deliverables, artifacts/commits on disk, and
    required submitted GitHub reviews. Check attribution only when a Jira
    milestone comment is warranted; do not require comments for every handoff.
@@ -156,21 +168,14 @@ handoff on hold. Resubmit only after positively verifying non-delivery and
 continued authorization. A delivered request with an incomplete result needs
 disposition against its artifacts.
 
-For a failed turn, inspect both the sender and the recipient. From outside
-the failed turn, run `python3 scripts/squad_handoff.py observe ROLE ISSUE TURN`
-with the initiating OpenCode user or synthetic background-result message ID
-in that role's live session. Verify the issue from the request before binding it.
-For an active handoff, start the same observation in a separate shell with
-`--wait-seconds 300` as soon as the initiating message is known. The observer
-can finish while either model is stopped. A timeout leaves the same turn pending.
-Herdr reports a blocked pane through its lifecycle hook. Recording the refusal
-requires an observer already watching that exact turn, or an external operator
-running the command after the stop. A recipient observer covers only that
-recipient turn. The sender’s subsequent background-result turn has its own ID.
-The helper records a structured refusal once in private VM state, even when
-both the assistant and idle records carry the error. It returns 2 for a
-refusal, another stop, or an unconfirmed outcome. Follow AGENTS.md for the
-specific cause. An unavailable inspection leaves the handoff pending.
+The observer follows the handoff job’s synthetic completion in Michael’s
+original session and records a structured refusal against that exact follow-up
+message. Duplicate terminal notifications share one hold. This happens even if
+Michael cannot run another tool. The private ledger retains the sender session,
+shell call, job, worker session, worker request and follow-up message IDs.
+For investigation, `python3 scripts/squad_handoff.py observe ROLE ISSUE TURN`
+reads a known initiating user or synthetic message in the assigned session.
+Inspect both roles and the worktree before attributing a failure.
 Preserve the affected worktree and provider response at its original message
 ID. Leave refused work and its dependents on hold for authorized disposition.
 Continue checking independent, authorized tickets in their existing assigned
