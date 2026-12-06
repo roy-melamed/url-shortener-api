@@ -181,6 +181,84 @@ class HandoffTests(unittest.TestCase):
             "SELECT worker_turn,outcome FROM handoffs WHERE job='job'").fetchone(),
             (None, "unconfirmed"))
 
+    def test_stale_success_cannot_overwrite_newer_ambiguous_reconciliation(self):
+        self.reserve_worker()
+        with self.ledger:
+            self.ledger.execute(
+                "UPDATE handoffs SET worker_start=0,worker_pane='pane',assignment=? WHERE job='job'",
+                ("fixture\n\n[squad handoff job]",))
+        self.add("first", "user", role="ryan", text="fixture\n\n[squad handoff job]")
+        self.add("first-idle", "idle", role="ryan", outcome="succeeded")
+        second = handoff.open_ledger(self.state)
+        self.addCleanup(second.close)
+        original = handoff.inspect_turn
+        observed = []
+
+        def interleave(*args, **kwargs):
+            first = original(*args, **kwargs)
+            self.assertEqual(first["outcome"], "settled")
+            self.add("duplicate", "user", role="ryan", text="fixture\n\n[squad handoff job]")
+            observed.append(handoff.reconcile_worker(self.source, second, "job")["outcome"])
+            self.assertEqual(observed, ["unconfirmed"])
+            return first
+
+        with patch.object(handoff, "inspect_turn", side_effect=interleave):
+            result = handoff.reconcile_worker(self.source, self.ledger, "job")
+        self.assertEqual(result["outcome"], "unconfirmed")
+        self.assertEqual(self.ledger.execute(
+            "SELECT outcome FROM handoffs WHERE job='job'").fetchone(), ("unconfirmed",))
+
+    def test_receipt_still_unique_but_terminal_changes_before_publication(self):
+        self.reserve_worker()
+        with self.ledger:
+            self.ledger.execute(
+                "UPDATE handoffs SET worker_start=0,worker_pane='pane',assignment=? WHERE job='job'",
+                ("fixture\n\n[squad handoff job]",))
+        self.add("first", "user", role="ryan", text="fixture\n\n[squad handoff job]")
+        self.add("first-idle", "idle", role="ryan", outcome="succeeded")
+        original = handoff.inspect_turn
+        changed = []
+
+        def interleave(*args):
+            result = original(*args)
+            if not changed:
+                changed.append(True)
+                self.source.execute(
+                    "UPDATE session_message SET data=? WHERE id='first-idle'",
+                    (json.dumps({"outcome": "failed"}),))
+            return result
+
+        with patch.object(handoff, "inspect_turn", side_effect=interleave):
+            result = handoff.reconcile_worker(self.source, self.ledger, "job")
+        self.assertEqual(result["outcome"], "other-stop")
+        self.assertEqual(self.ledger.execute(
+            "SELECT outcome FROM handoffs WHERE job='job'").fetchone(), ("other-stop",))
+
+    def test_newer_unresolved_epoch_fences_old_success(self):
+        self.reserve_worker()
+        with self.ledger:
+            self.ledger.execute(
+                "UPDATE handoffs SET worker_start=0,worker_pane='pane',assignment=? WHERE job='job'",
+                ("fixture\n\n[squad handoff job]",))
+        self.add("first", "user", role="ryan", text="fixture\n\n[squad handoff job]")
+        self.add("first-idle", "idle", role="ryan", outcome="succeeded")
+        other = handoff.open_ledger(self.state)
+        self.addCleanup(other.close)
+        original = handoff.inspect_turn
+
+        def interleave(*args):
+            result = original(*args)
+            with other:
+                other.execute("UPDATE handoffs SET reconcile_epoch=reconcile_epoch+1,"
+                              "outcome='unconfirmed' WHERE job='job'")
+            return result
+
+        with patch.object(handoff, "inspect_turn", side_effect=interleave):
+            result = handoff.reconcile_worker(self.source, self.ledger, "job")
+        self.assertEqual(result["outcome"], "unconfirmed")
+        self.assertEqual(self.ledger.execute(
+            "SELECT outcome FROM handoffs WHERE job='job'").fetchone(), ("unconfirmed",))
+
     def test_nonzero_cli_with_and_without_exact_terminal_evidence(self):
         for with_evidence in (False, True):
             with self.subTest(evidence=with_evidence), tempfile.TemporaryDirectory() as tmp:

@@ -88,12 +88,14 @@ def open_ledger(directory):
         job TEXT NOT NULL UNIQUE, worker_session TEXT NOT NULL, worker_turn TEXT,
         followup TEXT, outcome TEXT NOT NULL DEFAULT 'arming',
         sender_outcome TEXT, worker_start INTEGER, worker_pane TEXT, assignment TEXT, cli_status INTEGER,
+        reconcile_epoch INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(work, operation))""")
     db.execute("""CREATE TABLE IF NOT EXISTS continuations (
         trigger_job TEXT PRIMARY KEY, job TEXT NOT NULL UNIQUE, worker_pane TEXT NOT NULL,
         ready_until REAL NOT NULL, assignment TEXT NOT NULL)""")
     columns = {row[1] for row in db.execute("PRAGMA table_info(handoffs)")}
-    if not {"sender_outcome", "worker_start", "worker_pane", "assignment", "cli_status"} <= columns:
+    if not {"sender_outcome", "worker_start", "worker_pane", "assignment",
+            "cli_status", "reconcile_epoch"} <= columns:
         db.close()
         raise Blocked("unsupported handoff ledger schema; no automatic migration")
     primary = [row[1] for row in sorted(db.execute("PRAGMA table_info(handoffs)"),
@@ -250,30 +252,75 @@ def submit(source, ledger, work, role, binding, job, prompt, timeout_ms):
 
 def reconcile_worker(source, ledger, job, wait_seconds=0):
     """Observe only the original submitted worker turn; never submit again."""
-    row = ledger.execute(
-        "SELECT work,worker,worker_session,worker_start,assignment,worker_turn,worker_pane FROM handoffs WHERE job=?",
-        (job,)).fetchone()
-    if not row:
-        raise Blocked("unknown handoff")
-    work, role, session, start, assignment, recorded, pane = row
-    if start is None or assignment is None:
-        raise Blocked("no durable submission identity")
-    receipts = source.execute("""
-        SELECT id FROM session_message WHERE session_id=? AND seq>? AND type='user'
-          AND rtrim(replace(json_extract(data,'$.text'),char(13),''),char(32,9,10))=?
-    """, (session, start, assignment)).fetchall()
-    if len(receipts) != 1 or (recorded is not None and receipts[0][0] != recorded):
-        with ledger:
+    with ledger:
+        ledger.execute("BEGIN IMMEDIATE")
+        row = ledger.execute(
+            "SELECT work,worker,worker_session,worker_start,assignment,worker_turn,worker_pane "
+            "FROM handoffs WHERE job=?", (job,)).fetchone()
+        if not row:
+            raise Blocked("unknown handoff")
+        work, role, session, start, assignment, recorded, pane = row
+        if start is None or assignment is None:
+            raise Blocked("no durable submission identity")
+        ledger.execute(
+            "UPDATE handoffs SET reconcile_epoch=reconcile_epoch+1,outcome='unconfirmed' WHERE job=?",
+            (job,))
+        epoch, = ledger.execute("SELECT reconcile_epoch FROM handoffs WHERE job=?", (job,)).fetchone()
+
+    def matching_receipts():
+        return source.execute("""
+            SELECT id FROM session_message WHERE session_id=? AND seq>? AND type='user'
+              AND rtrim(replace(json_extract(data,'$.text'),char(13),''),char(32,9,10))=?
+        """, (session, start, assignment)).fetchall()
+
+    # Preliminary observation may wait, but never publishes or records a hold.
+    receipts = matching_receipts()
+    if len(receipts) == 1 and (recorded is None or receipts[0][0] == recorded):
+        turn = receipts[0][0]
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            observed = inspect_turn(source, role, session, turn)
+            remaining = deadline - time.monotonic()
+            if observed["outcome"] != "pending" or remaining <= 0:
+                break
+            time.sleep(min(2, remaining))
+
+    # Serialize publication, fence older observations, and independently
+    # re-read both cardinality and terminal evidence immediately before write.
+    with ledger:
+        ledger.execute("BEGIN IMMEDIATE")
+        current = ledger.execute(
+            "SELECT reconcile_epoch,worker_turn,outcome FROM handoffs WHERE job=?", (job,)
+        ).fetchone()
+        if current is None:
+            raise Blocked("unknown handoff")
+        if current[0] != epoch:
+            return {"outcome": current[2]}
+        receipts = matching_receipts()
+        if len(receipts) != 1 or (current[1] is not None and receipts[0][0] != current[1]):
             ledger.execute("UPDATE handoffs SET outcome='unconfirmed' WHERE job=?", (job,))
-        return {"outcome": "unconfirmed"}
-    turn = receipts[0][0]
-    with ledger:
-        ledger.execute("UPDATE handoffs SET worker_turn=? WHERE job=?", (turn, job))
-    # Pane is attribution only; immutable role/session/turn prove the record.
-    result = monitor(source, ledger, role, pane, session, turn, work, wait_seconds)
-    with ledger:
-        ledger.execute("UPDATE handoffs SET outcome=? WHERE job=?", (result["outcome"], job))
-    return result
+            return {"outcome": "unconfirmed"}
+        turn = receipts[0][0]
+        result = inspect_turn(source, role, session, turn)
+        if matching_receipts() != [(turn,)]:
+            ledger.execute("UPDATE handoffs SET outcome='unconfirmed' WHERE job=?", (job,))
+            return {"outcome": "unconfirmed"}
+        if result["outcome"] == "provider-refusal":
+            inserted = ledger.execute(
+                """INSERT INTO holds(session,turn,work,agent,pane,evidence,reason)
+                   VALUES(?,?,?,?,?,?,?) ON CONFLICT(session,turn) DO NOTHING""",
+                (session, turn, work, role, pane, result["evidence"], result["reason"]),
+            )
+            if not inserted.rowcount:
+                original, = ledger.execute(
+                    "SELECT work FROM holds WHERE session=? AND turn=?", (session, turn)
+                ).fetchone()
+                if original != work:
+                    raise Blocked(f"this refusal is already attributed to {original}")
+            result["recorded"] = bool(inserted.rowcount)
+        ledger.execute("UPDATE handoffs SET worker_turn=?,outcome=? WHERE job=? AND reconcile_epoch=?",
+                       (turn, result["outcome"], job, epoch))
+        return dict(result, work=work, agent=role, session=session, turn=turn, pane=pane)
 
 
 def has_final_marker(source, session, turn, idle, marker):
