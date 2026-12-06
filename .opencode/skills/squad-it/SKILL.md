@@ -116,11 +116,19 @@ user-driven: the agent completes, goes idle, and nothing advances until
 the human intervenes. That reads as a hang even when every agent is
 healthy.
 
-After every `herdr agent prompt`:
+Before dispatch, record the assigned pane, session ID and state-change sequence.
+Check the session and its artifacts for the same task, revision and expected
+result. Monitor an existing handoff, or verify its result if it has finished.
+Let an unrelated active turn settle before submitting new work.
 
-1. `herdr agent wait <PANE_ID> --until idle --timeout <ms>` — block on
-   completion. Use `--background` semantics (a background command) for
-   long jobs so you are notified when it returns.
+For a new handoff, submit once with
+`herdr agent prompt <PANE_ID> <text> --wait --timeout <ms>`. The default wait
+accepts `idle`, `done` and `blocked`. Use a background command for long waits.
+
+1. Check that the result belongs to the assigned session. On `blocked`, read
+   `herdr agent read <PANE_ID> --source visible` to identify the pending
+   question, permission or error. Follow the applicable recovery rule in
+   `AGENTS.md`. On `idle` or `done`, verify the final response for this handoff.
 2. Verify Jira status, linked deliverables, artifacts/commits on disk, and
    required submitted GitHub reviews. Check attribution only when a Jira
    milestone comment is warranted; do not require comments for every handoff.
@@ -141,9 +149,13 @@ explicitly with a `DECISION NEEDED:` line naming the options. A passive
 progress report while an agent is working is never an acceptable place
 to stop.
 
-If `herdr agent wait` times out, read the pane and re-prompt or
-escalate. Reaching `idle` is not proof of delivery — confirm the
-artifact before claiming success or failure.
+A timeout or `agent_prompt_stalled` leaves delivery uncertain. Inspect the
+assigned session and its worktree before deciding what to do. If the handoff
+is running, wait without sending another prompt. If delivery is still unclear,
+hold that handoff and report the uncertainty. Resubmit only when you have
+verified that the prompt was never delivered and the operation is permitted.
+On an explicit provider policy refusal, preserve the worktree, record the
+affected handoff once, and continue eligible independent work under `AGENTS.md`.
 
 ## Safety
 
