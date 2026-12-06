@@ -295,7 +295,9 @@ def reconcile_worker(source, ledger, job, wait_seconds=0):
         if current is None:
             raise Blocked("unknown handoff")
         if current[0] != epoch:
-            return {"outcome": current[2]}
+            # A newer observer owns publication; its outcome is not this
+            # caller's independently verified receipt and terminal evidence.
+            return {"outcome": "superseded"}
         receipts = matching_receipts()
         if len(receipts) != 1 or (current[1] is not None and receipts[0][0] != current[1]):
             ledger.execute("UPDATE handoffs SET outcome='unconfirmed' WHERE job=?", (job,))
@@ -443,7 +445,17 @@ def dispatch(source, ledger, args):
         time.sleep(0.05)
     code, result = submit(source, ledger, args.work, args.worker, binding, job, prompt, args.timeout_ms)
     print(json.dumps(dict(result, sender_session=sender_id, sender_call=call, job=job)))
-    return 0 if code == 0 and result["outcome"] == "settled" else 2
+    return 0 if code == 0 and evidenced_settlement(
+        result, args.work, args.worker, binding[1]) else 2
+
+
+def evidenced_settlement(result, work, worker, session):
+    """A CLI success requires this call's exact receipt and terminal evidence."""
+    return (type(result) is dict and result.get("outcome") == "settled"
+            and result.get("work") == work and result.get("agent") == worker
+            and result.get("session") == session
+            and all(isinstance(result.get(key), str) and bool(result[key].strip())
+                    for key in ("turn", "evidence")))
 
 
 def main():
@@ -493,7 +505,10 @@ def main():
             if args.action == "reconcile":
                 result = reconcile_worker(source, ledger, args.job)
                 print(json.dumps(result))
-                return 0 if result["outcome"] == "settled" else 2
+                identity = ledger.execute(
+                    "SELECT work,worker,worker_session FROM handoffs WHERE job=?", (args.job,)
+                ).fetchone()
+                return 0 if identity and evidenced_settlement(result, *identity) else 2
             row = assigned(args.agent)
             session = row["agent_session"]["value"]
             result = monitor(source, ledger, args.agent, row["pane_id"], session,

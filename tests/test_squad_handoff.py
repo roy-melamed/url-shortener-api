@@ -1,4 +1,5 @@
 import json
+import io
 import sqlite3
 import sys
 import tempfile
@@ -6,6 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from contextlib import redirect_stdout
 import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -204,9 +206,46 @@ class HandoffTests(unittest.TestCase):
 
         with patch.object(handoff, "inspect_turn", side_effect=interleave):
             result = handoff.reconcile_worker(self.source, self.ledger, "job")
-        self.assertEqual(result["outcome"], "unconfirmed")
+        self.assertEqual(result["outcome"], "superseded")
         self.assertEqual(self.ledger.execute(
             "SELECT outcome FROM handoffs WHERE job='job'").fetchone(), ("unconfirmed",))
+
+    def test_superseded_caller_cannot_borrow_successful_successor_after_duplicate(self):
+        self.reserve_worker()
+        with self.ledger:
+            self.ledger.execute(
+                "UPDATE handoffs SET worker_start=0,worker_pane='pane',assignment=? WHERE job='job'",
+                ("fixture\n\n[squad handoff job]",))
+        self.add("first", "user", role="ryan", text="fixture\n\n[squad handoff job]")
+        self.add("first-idle", "idle", role="ryan", outcome="succeeded")
+        successor = handoff.open_ledger(self.state)
+        self.addCleanup(successor.close)
+        original = handoff.inspect_turn
+        injected = []
+        successor_result = []
+
+        def interleave(*args):
+            result = original(*args)
+            if not injected:
+                injected.append(True)
+                successor_result.append(handoff.reconcile_worker(self.source, successor, "job"))
+                self.assertEqual(successor_result[0]["outcome"], "settled")
+                self.assertEqual(successor_result[0]["turn"], "first")
+                self.add("duplicate", "user", role="ryan", text="fixture\n\n[squad handoff job]")
+            return result
+
+        with patch.object(handoff, "inspect_turn", side_effect=interleave), \
+             patch.object(handoff.subprocess, "run") as send:
+            result = handoff.reconcile_worker(self.source, self.ledger, "job")
+            send.assert_not_called()
+        self.assertEqual(result, {"outcome": "superseded"})
+        # The stale caller must not publish over the successor's existing row.
+        self.assertEqual(self.ledger.execute(
+            "SELECT worker_turn,outcome FROM handoffs WHERE job='job'").fetchone(),
+            ("first", "settled"))
+        self.assertEqual(handoff.reconcile_worker(self.source, self.ledger, "job")["outcome"],
+                         "unconfirmed")
+        self.assertEqual(self.ledger.execute("SELECT count(*) FROM handoffs").fetchone(), (1,))
 
     def test_receipt_still_unique_but_terminal_changes_before_publication(self):
         self.reserve_worker()
@@ -255,7 +294,7 @@ class HandoffTests(unittest.TestCase):
 
         with patch.object(handoff, "inspect_turn", side_effect=interleave):
             result = handoff.reconcile_worker(self.source, self.ledger, "job")
-        self.assertEqual(result["outcome"], "unconfirmed")
+        self.assertEqual(result["outcome"], "superseded")
         self.assertEqual(self.ledger.execute(
             "SELECT outcome FROM handoffs WHERE job='job'").fetchone(), ("unconfirmed",))
 
@@ -280,6 +319,61 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(code, 7)
                 self.assertEqual(result["outcome"], "settled" if with_evidence else "unconfirmed")
                 self.assertEqual(ledger.execute("SELECT cli_status FROM handoffs").fetchone(), (7,))
+
+    def test_dispatch_cli_requires_evidence_and_rejects_superseded(self):
+        valid = {"outcome": "settled", "work": "FIX-1", "agent": "ryan",
+                 "session": "ryan", "turn": "worker-turn", "evidence": "worker-idle"}
+        for result, expected in (({"outcome": "settled"}, 2),
+                                 ({"outcome": "superseded"}, 2),
+                                 (dict(valid, session="wrong"), 2),
+                                 (dict(valid, evidence=""), 2),
+                                 (valid, 0)):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as tmp:
+                ledger = handoff.open_ledger(Path(tmp))
+                self.addCleanup(ledger.close)
+                sender = {"pane_id": "sender-pane", "agent_session": {"value": "michael"}}
+                args = SimpleNamespace(work="FIX-1", worker="ryan", operation="v1",
+                                       timeout_ms=10, on_refusal=None, depends_on=[])
+                def observer(*args, **kwargs):
+                    with ledger:
+                        ledger.execute("UPDATE handoffs SET outcome='armed' WHERE job='job'")
+                    return SimpleNamespace(poll=lambda: None)
+                output = io.StringIO()
+                with patch.object(handoff.sys, "stdin", io.StringIO("fixture")), \
+                     patch.object(handoff, "assigned", return_value=sender), \
+                     patch.object(handoff, "shell_job", return_value=("call", "job")), \
+                     patch.object(handoff, "ready_worker", return_value=("pane", "ryan")), \
+                     patch.object(handoff.subprocess, "Popen", side_effect=observer), \
+                     patch.object(handoff, "submit", return_value=(0, result)) as submit, \
+                     redirect_stdout(output):
+                    self.assertEqual(handoff.dispatch(self.source, ledger, args), expected)
+                submit.assert_called_once()
+                self.assertEqual(json.loads(output.getvalue())["outcome"], result["outcome"])
+                self.assertEqual(ledger.execute("SELECT count(*) FROM handoffs").fetchone(), (1,))
+
+    def test_reconcile_cli_requires_evidence_and_rejects_superseded(self):
+        valid = {"outcome": "settled", "work": "FIX-1", "agent": "ryan",
+                 "session": "ryan", "turn": "worker-turn", "evidence": "worker-idle"}
+        for result, expected in (({"outcome": "settled"}, 2),
+                                 ({"outcome": "superseded"}, 2),
+                                 (dict(valid, agent="pam"), 2),
+                                 (dict(valid, turn=""), 2),
+                                 (valid, 0)):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as tmp:
+                ledger = handoff.open_ledger(Path(tmp))
+                sender = {"pane_id": "sender-pane", "agent_session": {"value": "michael"}}
+                with ledger:
+                    handoff.reserve(ledger, "FIX-1", "ryan", "v1", sender,
+                                    "call", "job", "ryan", "armed")
+                output = io.StringIO()
+                fake_source = SimpleNamespace(close=lambda: None)
+                with patch.object(handoff.sys, "argv", ["squad_handoff.py", "reconcile", "job"]), \
+                     patch.object(handoff, "open_ledger", return_value=ledger), \
+                     patch.object(handoff.sqlite3, "connect", return_value=fake_source), \
+                     patch.object(handoff, "reconcile_worker", return_value=result), \
+                     redirect_stdout(output):
+                    self.assertEqual(handoff.main(), expected)
+                self.assertEqual(json.loads(output.getvalue()), result)
 
     def test_all_detached_continuations_withheld_without_transport_boundary(self):
         sender = {"pane_id": "pane", "agent_session": {"value": "michael"}}
