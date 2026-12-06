@@ -1,5 +1,6 @@
 """VM integration: real Herdr server, CLI and PTYs; isolated synthetic OpenCode records."""
 
+import hashlib
 import json
 import os
 import select
@@ -59,21 +60,41 @@ def worker(role, directory):
                   "--source", "herdr:opencode", "--agent", "opencode", "--agent-session-id", session]
         subprocess.run([*report, "--seq", str(10 * count), "--state", "working"], check=True)
         if role == "pam":
-            until(lambda: (directory / "release-independent").exists(), 60)
-        time.sleep(0.25)
+            # Perform the fixture assignment and leave independently verifiable evidence.
+            if not text.startswith("Hash independent-input into independent-result."):
+                raise AssertionError("wrong independent assignment")
+            ledger_path = directory / "state/squad-handoffs/holds.sqlite"
+            with sqlite3.connect(ledger_path.as_uri() + "?mode=ro", uri=True) as ledger:
+                hold = ledger.execute("SELECT work,turn FROM holds").fetchall()
+            if hold != [("FIX-1", "follow_sh_affected")]:
+                raise AssertionError("worker received the assignment before the affected hold was durable")
+            digest = hashlib.sha256((directory / "independent-input").read_bytes()).hexdigest()
+            with (directory / "independent-result").open("x") as result:
+                result.write(digest + "\n")
+            db.execute("INSERT INTO session_part VALUES(?,?,?,?,?,?)",
+                       (session, f"result_{role}_{count}", "text", int(time.time()*1000), 0,
+                        json.dumps({"text": "Verified fixture digest.\nFIX_2_COMPLETE"})))
         message(db, session, f"result_{role}_{count}", "assistant", finish="stop")
         message(db, session, f"idle_{role}_{count}", "idle", outcome="succeeded")
         subprocess.run([*report, "--seq", str(10 * count + 1), "--state", "idle"], check=True)
 
 
 @unittest.skipUnless(HERDR.is_file(), "requires the VM Herdr binary")
-class NormalHandoff(unittest.TestCase):
-    def test_worker_return_then_sender_refusal(self):
+class VMHandoff(unittest.TestCase):
+    def test_sender_refusal_holds_affected_work_and_starts_independent_work_once(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         env = dict(os.environ, XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
                    XDG_STATE_HOME=str(root / "state"), HERDR_SOCKET_PATH=str(root / "config/herdr/herdr.sock"))
+        fixture_input = b"an independent VM assignment\n"
+        (root / "independent-input").write_bytes(fixture_input)
+        plan = root / "independent.json"
+        plan.write_text(json.dumps({
+            "work": "FIX-2", "worker": "pam", "operation": "review-v1", "depends_on": [],
+            "prompt": "Hash independent-input into independent-result. Finish with FIX_2_COMPLETE.",
+            "completion_marker": "FIX_2_COMPLETE",
+        }))
         database = root / "data/opencode/opencode.db"
         database.parent.mkdir(parents=True)
         db = sqlite3.connect(database, isolation_level=None)
@@ -82,7 +103,7 @@ class NormalHandoff(unittest.TestCase):
             PRAGMA journal_mode=WAL;
             CREATE TABLE session_v2(id,agent,directory,parent_id);
             CREATE TABLE session_message(seq INTEGER PRIMARY KEY,id UNIQUE,session_id,type,data);
-            CREATE TABLE session_part(session_id,message_id,type,time_updated,data);
+            CREATE TABLE session_part(session_id,message_id,type,time_updated,ordinal,data);
         """)
         server = subprocess.Popen([HERDR, "server"], env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -98,10 +119,12 @@ class NormalHandoff(unittest.TestCase):
         # Herdr detects the foreground executable name. Each fixture is a
         # terminal reader that never contacts a provider or a live squad session.
         shutil.copy2(sys.executable, root / "opencode")
+        panes = {}
         for role in ("michael", "ryan", "pam"):
             sid = "ses_" + role
             db.execute("INSERT INTO session_v2 VALUES(?,?,?,NULL)", (sid, role, str(ROOT)))
             pane = json.loads(herdr("workspace", "create", "--cwd", str(root)))["result"]["root_pane"]["pane_id"]
+            panes[role] = pane
             herdr("pane", "run", pane, "exec " + shlex.join([
                 str(root / "opencode"), str(Path(__file__).resolve()), "worker", role, str(root)]))
             until(lambda: (root / (role + ".ready")).exists())
@@ -112,10 +135,10 @@ class NormalHandoff(unittest.TestCase):
             herdr("pane", "report-agent", *opts, "--seq", "1", "--state", "idle")
             herdr("agent", "rename", pane, role)
 
-        def launch(work, role, job):
+        def launch(work, role, job, *flags):
             # Supply the same background shell-part fields as OpenCode v2.
             cmd = shlex.join([sys.executable, str(CLI), "dispatch", work, role, "review-v1",
-                              "--timeout-ms", "30000"])
+                              "--timeout-ms", "30000", *flags])
             process = subprocess.Popen(["bash", "-c", "exec " + cmd], env=env, stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             process.stdin.write("Complete the local fixture check.\n")
@@ -125,8 +148,8 @@ class NormalHandoff(unittest.TestCase):
             message(db, "ses_michael", call, "assistant", finish="tool-calls")
             part = {"name": "shell", "state": {"input": {"background": True, "command": "exec " + cmd},
                     "metadata": {"pid": process.pid, "shellID": job}}}
-            db.execute("INSERT INTO session_part VALUES(?,?,?,?,?)",
-                       ("ses_michael", call, "tool", int(time.time()*1000), json.dumps(part)))
+            db.execute("INSERT INTO session_part VALUES(?,?,?,?,?,?)",
+                       ("ses_michael", call, "tool", int(time.time()*1000), 0, json.dumps(part)))
             return process
 
         def completed(process):
@@ -134,44 +157,66 @@ class NormalHandoff(unittest.TestCase):
             self.assertEqual(process.returncode, 0, err + out)
             self.assertEqual(json.loads(out)["outcome"], "settled")
 
-        def returned(job):
-            message(db, "ses_michael", "follow_" + job, "synthetic",
-                    metadata={"source": "shell", "jobID": job, "shellID": job, "state": "completed"})
+        def returned(job, suffix=""):
+            message(db, "ses_michael", "follow_" + job + suffix, "synthetic",
+                     metadata={"source": "shell", "jobID": job, "shellID": job, "state": "completed"})
 
-        independent = launch("FIX-2", "pam", "sh_independent")
-        until(lambda: db.execute("SELECT 1 FROM session_message WHERE id='req_pam_1'").fetchone())
-        completed(launch("FIX-1", "ryan", "sh_affected"))
+        def received(role):
+            return db.execute("""
+                SELECT id,seq FROM session_message WHERE session_id=? AND type='user' ORDER BY seq
+            """, ("ses_" + role,)).fetchall()
+
+        completed(launch("FIX-1", "ryan", "sh_affected", "--on-refusal", str(plan)))
         duplicate = launch("FIX-1", "ryan", "sh_duplicate")
         _, err = duplicate.communicate(timeout=15)
         self.assertNotEqual(duplicate.returncode, 0)
         self.assertIn("already reserved", err)
 
+        ledger = sqlite3.connect(root / "state/squad-handoffs/holds.sqlite", isolation_level=None)
+        self.addCleanup(ledger.close)
+        independent = lambda: ledger.execute("""
+            SELECT outcome,worker_session,worker_turn,followup FROM handoffs WHERE work='FIX-2'
+        """).fetchone()
+        self.assertEqual(independent(), ("queued", "ses_pam", None, None))
+        self.assertEqual(received("pam"), [])
+        self.assertFalse((root / "independent-result").exists())
+
         returned("sh_unrelated")
         message(db, "ses_michael", "idle_unrelated", "idle", outcome="succeeded")
         returned("sh_affected")
+        herdr("pane", "report-agent", panes["michael"], "--source", "herdr:opencode",
+              "--agent", "opencode", "--agent-session-id", "ses_michael", "--seq", "3", "--state", "blocked")
+        self.assertEqual(json.loads(herdr("agent", "get", "michael"))["result"]["agent"]["agent_status"], "blocked")
         error = {"type": "provider.content-filter"}
         message(db, "ses_michael", "error_followup", "assistant", finish="error", error=error)
-        ledger = sqlite3.connect(root / "state/squad-handoffs/holds.sqlite", isolation_level=None)
-        self.addCleanup(ledger.close)
-        holds = lambda: ledger.execute("SELECT work,session,turn,evidence FROM holds").fetchall()
-        until(holds)
         message(db, "ses_michael", "idle_failed", "idle", outcome="failed", error=error)
         message(db, "ses_michael", "idle_repeated", "idle", outcome="failed", error=error)
-        # No further orchestrator action is required. Already dispatched
-        # independent work can finish while the affected follow-up is blocked.
-        check = lambda key: subprocess.run([sys.executable, CLI, "check", key], env=env,
-                                           capture_output=True, text=True).returncode
-        self.assertEqual(check("FIX-1"), 2)
-        self.assertEqual(check("FIX-2"), 0)
-        (root / "release-independent").touch()
-        completed(independent)
-        returned("sh_independent")
-        message(db, "ses_michael", "idle_independent", "idle", outcome="succeeded")
-        until(lambda: ledger.execute("SELECT 1 FROM handoffs WHERE job='sh_independent' AND outcome='settled'").fetchone())
-        self.assertEqual(holds(), [("FIX-1", "ses_michael", "follow_sh_affected", "error_followup")])
-        self.assertEqual(ledger.execute("SELECT worker_session,worker_turn,followup FROM handoffs WHERE job='sh_affected'").fetchone(),
-                         ("ses_ryan", "req_ryan_1", "follow_sh_affected"))
-        self.assertEqual(db.execute("SELECT count(*) FROM session_message WHERE session_id='ses_ryan' AND type='user'").fetchone()[0], 1)
+        returned("sh_affected", "_duplicate")
+        # After the fixture delivers terminal events, the test only reads.
+        until(lambda: independent()[0] != "queued" and independent()[0] != "submitting")
+        self.assertEqual(independent(), ("settled", "ses_pam", "req_pam_1", "follow_sh_affected"))
+        self.assertEqual(json.loads(herdr("agent", "get", "michael"))["result"]["agent"]["agent_status"], "blocked")
+        self.assertEqual(received("michael"), [])
+        error_seq, = db.execute("SELECT seq FROM session_message WHERE id='error_followup'").fetchone()
+        self.assertEqual(len(received("pam")), 1)
+        self.assertGreater(received("pam")[0][1], error_seq)
+        self.assertEqual([turn for turn, _ in received("ryan")], ["req_ryan_1"])
+        self.assertEqual((root / "independent-result").read_text(), hashlib.sha256(fixture_input).hexdigest() + "\n")
+        holds = ledger.execute("SELECT work,session,turn,evidence FROM holds").fetchall()
+        self.assertEqual(holds, [("FIX-1", "ses_michael", "follow_sh_affected", "error_followup")])
+        self.assertEqual(ledger.execute("""
+            SELECT worker_session,worker_turn,followup,outcome FROM handoffs WHERE job='sh_affected'
+        """).fetchone(), ("ses_ryan", "req_ryan_1", "follow_sh_affected", "provider-refusal"))
+
+        for key, flags, expected in (("FIX-1", [], 2), ("FIX-3", ["--depends-on", "FIX-1"], 2),
+                                     ("FIX-2", [], 0)):
+            check = subprocess.run([sys.executable, CLI, "check", key, *flags], env=env,
+                                   capture_output=True, text=True)
+            self.assertEqual(check.returncode, expected, check.stdout + check.stderr)
+            self.assertEqual(json.loads(check.stdout)["held_by"], ["FIX-1"] if expected else [])
+        print("VM evidence: Michael blocked; FIX-1 and FIX-3 (dependent) held; "
+              f"FIX-2 request {received('pam')[0][1]} after refusal {error_seq}; "
+              "one request, one verified result, zero new prompts to Michael.", flush=True)
 
 
 if __name__ == "__main__":

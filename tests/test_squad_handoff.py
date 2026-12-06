@@ -93,6 +93,34 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaises(handoff.Blocked):
             handoff.inspect_turn(self.source, "ryan", "michael", "receipt")
 
+    def test_can_schedule_unused_continuation_but_never_resend_uncertain_delivery(self):
+        sender = {"pane_id": "pane", "agent_session": {"value": "michael"}}
+        key = (self.ledger, "FIX-2", "pam", "review-v1", sender, "call")
+        with self.ledger:
+            handoff.reserve(*key, "unused", "pam-session", "withheld")
+            self.ledger.execute("INSERT INTO continuations VALUES(?,?,?,?,?)",
+                                ("original", "unused", "pam-pane", 1, "{}"))
+            handoff.reserve(*key, "new", "pam-session", "unconfirmed")
+        with self.assertRaises(handoff.Blocked), self.ledger:
+            handoff.reserve(*key, "duplicate", "pam-session", "arming")
+        self.assertEqual(self.ledger.execute("SELECT job,outcome FROM handoffs").fetchall(),
+                         [("new", "unconfirmed")])
+
+    def test_held_dependency_withholds_queued_assignment_before_submission(self):
+        self.add("error", "assistant", finish="refusal")
+        self.observe(work="FIX-1")
+        sender = {"pane_id": "pane", "agent_session": {"value": "michael"}}
+        with self.ledger:
+            handoff.reserve(self.ledger, "FIX-2", "pam", "review-v1", sender, "call",
+                            "next", "pam-session", "queued")
+            plan = {"work": "FIX-2", "depends_on": ["FIX-1"]}
+            self.ledger.execute("INSERT INTO continuations VALUES(?,?,?,?,?)",
+                                ("trigger", "next", "pam-pane", handoff.time.time() + 60, json.dumps(plan)))
+        with patch.object(handoff, "submit") as submit:
+            handoff.continue_independent(self.source, self.ledger, "trigger", "receipt", 1000)
+            submit.assert_not_called()
+        self.assertEqual(self.ledger.execute("SELECT outcome FROM handoffs").fetchone(), ("withheld",))
+
 
 if __name__ == "__main__":
     unittest.main()

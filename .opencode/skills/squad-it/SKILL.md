@@ -173,6 +173,29 @@ original session and records a structured refusal against that exact follow-up
 message. Duplicate terminal notifications share one hold. This happens even if
 Michael cannot run another tool. The private ledger retains the sender session,
 shell call, job, worker session, worker request and follow-up message IDs.
+
+When another assignment is ready for unattended execution, Michael selects it
+from the approved backlog before dispatch. Verify its scope, owner, revision,
+dependencies (including transitive blockers), evidence and any activation or
+human gates. Choose work that can finish independently of the primary ticket.
+Pass `--on-refusal /absolute/path/to/plan.json` to the same dispatch command.
+Michael prepares this private JSON file with the following fields:
+
+| Field | Value |
+| --- | --- |
+| `work`, `worker`, `operation` | Independent issue key, assigned worker role and stable stage/revision |
+| `depends_on` | Array of all blocking prerequisite issue keys, empty when there are none |
+| `prompt`, `completion_marker` | Full authorized assignment including its evidence requirement, and the exact final marker on a line of its own |
+
+The command reserves the independent assignment without sending it. After a
+confirmed refusal on Michael’s bound follow-up, the detached observer records
+the hold, checks the independent ticket and its prerequisites for holds, and
+claims the queued assignment once. It rechecks the original worker pane and
+session before submission. The plan expires five minutes after the primary
+wait budget elapses. A successful worker turn and its matching final marker
+settle the handoff. Verify its durable artifact before advancing a workflow
+stage. An uncertain delivery keeps its reservation for investigation.
+
 For investigation, `python3 scripts/squad_handoff.py observe ROLE ISSUE TURN`
 reads a known initiating user or synthetic message in the assigned session.
 Inspect both roles and the worktree before attributing a failure.

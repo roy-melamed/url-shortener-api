@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 AGENTS = ("dwight", "jim", "michael", "pam", "ryan")
+WORKERS = tuple(role for role in AGENTS if role != "michael")
 HERDR = Path.home() / ".local/bin/herdr"
 
 
@@ -24,7 +25,7 @@ STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state
 
 
 def work_key(value):
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*-[0-9]+", value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*-[0-9]+", value):
         raise argparse.ArgumentTypeError("use the canonical Jira issue key")
     return value.upper()
 
@@ -87,6 +88,9 @@ def open_ledger(directory):
         job TEXT NOT NULL UNIQUE, worker_session TEXT NOT NULL, worker_turn TEXT,
         followup TEXT, outcome TEXT NOT NULL DEFAULT 'arming',
         PRIMARY KEY(work, worker, operation))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS continuations (
+        trigger_job TEXT PRIMARY KEY, job TEXT NOT NULL UNIQUE, worker_pane TEXT NOT NULL,
+        ready_until REAL NOT NULL, assignment TEXT NOT NULL)""")
     return db
 
 
@@ -136,6 +140,41 @@ def assigned(role):
     return row
 
 
+def ready_worker(source, role):
+    row = assigned(role)
+    session = row["agent_session"]["value"]
+    if not source.execute("""
+        SELECT 1 FROM session_v2 WHERE id=? AND agent=? AND directory=? AND parent_id IS NULL
+    """, (session, role, str(PROJECT))).fetchone():
+        raise Blocked("worker session identity mismatch")
+    latest = source.execute("""
+        SELECT type FROM session_message WHERE session_id=? AND type IN ('user','synthetic','assistant','idle')
+        ORDER BY seq DESC LIMIT 1
+    """, (session,)).fetchone()
+    if row["agent_status"] not in ("idle", "done") or latest not in (None, ("idle",)):
+        raise Blocked("worker pane is unavailable")
+    return row["pane_id"], session
+
+
+def independent_assignment(path, trigger_work, trigger_dependencies):
+    plan = json.loads(path.read_text())
+    required = {"work", "worker", "operation", "depends_on", "prompt", "completion_marker"}
+    if not isinstance(plan, dict) or set(plan) != required or not isinstance(plan["depends_on"], list):
+        raise Blocked("independent assignment must provide work, worker, operation, depends_on, prompt and completion_marker")
+    for key in required - {"depends_on"}:
+        if not isinstance(plan[key], str) or not plan[key].strip():
+            raise Blocked(f"independent assignment requires a nonempty {key}")
+        plan[key] = plan[key].strip()
+    plan["work"] = work_key(plan["work"])
+    plan["depends_on"] = [work_key(key) for key in plan["depends_on"]]
+    if plan["worker"] not in WORKERS or "\n" in plan["completion_marker"]:
+        raise Blocked("independent assignment needs a squad worker and a single-line completion marker")
+    if (plan["work"] in {trigger_work, *trigger_dependencies}
+            or trigger_work in plan["depends_on"] or plan["work"] in plan["depends_on"]):
+        raise Blocked("continuation must be independent of the triggering work and its prerequisites")
+    return plan
+
+
 def shell_job(source, session):
     # The documented exec invocation retains the shell PID. OpenCode publishes
     # it together with the job ID when the shell tool enters background mode.
@@ -157,14 +196,109 @@ def shell_job(source, session):
         time.sleep(0.1)
 
 
-def follow(source, ledger, job):
+def reserve(ledger, work, worker, operation, sender, call, job, worker_id, outcome):
+    # A withheld continuation never reached submit(). Release only its unused
+    # key. The original plan and trigger remain in the continuations table.
+    ledger.execute("""
+        DELETE FROM handoffs WHERE work=? AND worker=? AND operation=?
+          AND outcome='withheld' AND worker_turn IS NULL AND job IN (SELECT job FROM continuations)
+    """, (work, worker, operation))
+    saved = ledger.execute("""
+        INSERT INTO handoffs(work,worker,operation,sender_session,sender_pane,sender_call,
+                             job,worker_session,outcome) VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(work,worker,operation) DO NOTHING
+    """, (work, worker, operation, sender["agent_session"]["value"], sender["pane_id"], call,
+          job, worker_id, outcome))
+    if not saved.rowcount:
+        raise Blocked("handoff already reserved; inspect its existing receipt")
+
+
+def submit(source, ledger, work, role, binding, job, prompt, timeout_ms):
+    pane, session = binding
+    if ready_worker(source, role) != binding:
+        raise Blocked("worker binding changed; no assignment submitted")
+    start, = source.execute("SELECT coalesce(max(seq),0) FROM session_message WHERE session_id=?",
+                            (session,)).fetchone()
+    assignment = f"{prompt}\n\n[squad handoff {job}]"
+    # A failed or ambiguous submission keeps its reservation. Never resend.
+    reply = subprocess.run([str(HERDR), "agent", "prompt", pane, assignment,
+                            "--wait", "--timeout", str(timeout_ms)], capture_output=True,
+                           timeout=timeout_ms / 1000 + 10)
+    receipts = source.execute("""
+        SELECT id FROM session_message WHERE session_id=? AND seq>? AND type='user'
+          AND rtrim(replace(json_extract(data,'$.text'),char(13),''),char(32,9,10))=?
+    """, (session, start, assignment)).fetchall()
+    if len(receipts) != 1:
+        raise Blocked("delivery unconfirmed; inspect the reserved handoff")
+    turn = receipts[0][0]
+    with ledger:
+        ledger.execute("UPDATE handoffs SET worker_turn=? WHERE job=?", (turn, job))
+    result = monitor(source, ledger, role, pane, session, turn, work, 3)
+    return reply.returncode, result
+
+
+def has_final_marker(source, session, turn, idle, marker):
+    # The marker must be in the final assistant response before the successful
+    # idle record, not in the request or an intermediate tool call.
+    last = source.execute("""
+        SELECT id,json_extract(data,'$.finish') FROM session_message WHERE session_id=? AND type='assistant'
+          AND seq BETWEEN (SELECT seq FROM session_message WHERE session_id=? AND id=?)
+                      AND (SELECT seq FROM session_message WHERE session_id=? AND id=?)
+        ORDER BY seq DESC LIMIT 1
+    """, (session, session, turn, session, idle)).fetchone()
+    if not last or last[1] != "stop":
+        return False
+    parts = source.execute("""
+        SELECT json_extract(data,'$.text') FROM session_part
+        WHERE session_id=? AND type='text' AND message_id=? ORDER BY ordinal
+    """, (session, last[0])).fetchall()
+    text = "".join(part for part, in parts if isinstance(part, str)).strip()
+    return bool(text) and text.splitlines()[-1].strip() == marker
+
+
+def continue_independent(source, ledger, trigger_job, followup, timeout_ms):
+    with ledger:
+        ledger.execute("BEGIN IMMEDIATE")
+        row = ledger.execute("""
+            SELECT c.job,c.worker_pane,c.ready_until,c.assignment,h.worker_session
+            FROM continuations c JOIN handoffs h ON h.job=c.job
+            WHERE c.trigger_job=? AND h.outcome='queued'
+        """, (trigger_job,)).fetchone()
+        if not row:
+            return
+        job, pane, ready_until, assignment, session = row
+        plan = json.loads(assignment)
+        if held_work(ledger, plan["work"], plan["depends_on"]) or time.time() >= ready_until:
+            ledger.execute("UPDATE handoffs SET outcome='withheld' WHERE job=?", (job,))
+            return
+        # Claim before touching the PTY. No observer may redeliver a claim
+        # whose first submission may have reached the worker.
+        ledger.execute("UPDATE handoffs SET outcome='submitting',followup=? WHERE job=?", (followup, job))
+    outcome = "unconfirmed"
+    try:
+        code, result = submit(source, ledger, plan["work"], plan["worker"], (pane, session),
+                              job, plan["prompt"], timeout_ms)
+        if result["outcome"] == "settled":
+            if code == 0 and has_final_marker(source, session, result["turn"], result["evidence"],
+                                              plan["completion_marker"]):
+                outcome = "settled"
+        elif result["outcome"] != "pending":
+            outcome = result["outcome"]
+    finally:
+        with ledger:
+            ledger.execute("UPDATE handoffs SET outcome=? WHERE job=?", (outcome, job))
+
+
+def follow(source, ledger, job, timeout_ms):
     work, sender, pane, call = ledger.execute(
         "SELECT work,sender_session,sender_pane,sender_call FROM handoffs WHERE job=?", (job,)
     ).fetchone()
     start, = source.execute("SELECT seq FROM session_message WHERE session_id=? AND id=?",
                             (sender, call)).fetchone()
     with ledger:
-        ledger.execute("UPDATE handoffs SET outcome='armed' WHERE job=? AND outcome='arming'", (job,))
+        armed = ledger.execute("UPDATE handoffs SET outcome='armed' WHERE job=? AND outcome='arming'", (job,))
+        if not armed.rowcount:
+            return
     # A background result is emitted after the dispatch process exits. This
     # process has its own session and no inherited shell pipes.
     while True:
@@ -189,6 +323,14 @@ def follow(source, ledger, job):
         if result["outcome"] != "pending":
             with ledger:
                 ledger.execute("UPDATE handoffs SET outcome=? WHERE job=?", (result["outcome"], job))
+            if result["outcome"] == "provider-refusal":
+                continue_independent(source, ledger, job, turn, timeout_ms)
+            else:
+                with ledger:
+                    ledger.execute("""
+                        UPDATE handoffs SET outcome='withheld' WHERE outcome='queued'
+                          AND job=(SELECT job FROM continuations WHERE trigger_job=?)
+                    """, (job,))
             return
         time.sleep(1)
 
@@ -198,29 +340,28 @@ def dispatch(source, ledger, args):
     if not prompt or args.timeout_ms <= 0:
         raise Blocked("dispatch requires a worker assignment and a positive timeout")
     sender = assigned("michael")
-    worker = assigned(args.worker)
     sender_id = sender["agent_session"]["value"]
-    worker_id = worker["agent_session"]["value"]
     call, job = shell_job(source, sender_id)
-    if not source.execute("""
-        SELECT 1 FROM session_v2 WHERE id=? AND agent=? AND directory=? AND parent_id IS NULL
-    """, (worker_id, args.worker, str(PROJECT))).fetchone():
-        raise Blocked("worker session identity mismatch")
-    if worker["agent_status"] not in ("idle", "done"):
-        raise Blocked("worker pane is unavailable")
+    binding = ready_worker(source, args.worker)
+    plan = None
+    if args.on_refusal:
+        plan = independent_assignment(args.on_refusal, args.work, args.depends_on)
+        next_pane, next_session = ready_worker(source, plan["worker"])
     with ledger:
         ledger.execute("BEGIN IMMEDIATE")
         if held_work(ledger, args.work, args.depends_on):
             raise Blocked("work or prerequisite is on hold")
-        saved = ledger.execute("""
-            INSERT INTO handoffs(work,worker,operation,sender_session,sender_pane,sender_call,
-                                 job,worker_session) VALUES(?,?,?,?,?,?,?,?)
-            ON CONFLICT(work,worker,operation) DO NOTHING
-        """, (args.work, args.worker, args.operation, sender_id, sender["pane_id"], call,
-              job, worker_id))
-        if not saved.rowcount:
-            raise Blocked("handoff already reserved; inspect its existing receipt")
-    observer = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_follow", job],
+        reserve(ledger, args.work, args.worker, args.operation, sender, call, job, binding[1], "arming")
+        if plan:
+            if held_work(ledger, plan["work"], plan["depends_on"]):
+                raise Blocked("independent work or prerequisite is on hold")
+            next_job = f"independent:{job}"
+            reserve(ledger, plan["work"], plan["worker"], plan["operation"], sender, call,
+                    next_job, next_session, "queued")
+            ledger.execute("INSERT INTO continuations VALUES(?,?,?,?,?)",
+                           (job, next_job, next_pane, time.time() + args.timeout_ms / 1000 + 300,
+                            json.dumps(plan)))
+    observer = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_follow", job, str(args.timeout_ms)],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
     deadline = time.monotonic() + 10
@@ -228,28 +369,9 @@ def dispatch(source, ledger, args):
         if observer.poll() is not None or time.monotonic() >= deadline:
             raise Blocked("follow-up observer failed to arm; no assignment submitted")
         time.sleep(0.05)
-    current = assigned(args.worker)
-    if (current["pane_id"] != worker["pane_id"] or current["agent_session"]["value"] != worker_id
-            or current["agent_status"] not in ("idle", "done")):
-        raise Blocked("worker binding or availability changed; no assignment submitted")
-    marker = f"[squad handoff {job}]"
-    assignment = f"{prompt}\n\n{marker}"
-    # A failed or ambiguous submission keeps its reservation. Never resend.
-    reply = subprocess.run([str(HERDR), "agent", "prompt", worker["pane_id"], assignment,
-                            "--wait", "--timeout", str(args.timeout_ms)],
-                           capture_output=True, timeout=args.timeout_ms / 1000 + 10)
-    receipt = source.execute("""
-        SELECT id FROM session_message WHERE session_id=? AND type='user'
-          AND rtrim(replace(json_extract(data,'$.text'),char(13),''),char(32,9,10))=?
-        ORDER BY seq LIMIT 1
-    """, (worker_id, assignment)).fetchone()
-    if not receipt:
-        raise Blocked("delivery unconfirmed; inspect the reserved handoff")
-    with ledger:
-        ledger.execute("UPDATE handoffs SET worker_turn=? WHERE job=?", (receipt[0], job))
-    result = observe(source, ledger, args.worker, worker["pane_id"], worker_id, receipt[0], args.work)
+    code, result = submit(source, ledger, args.work, args.worker, binding, job, prompt, args.timeout_ms)
     print(json.dumps(dict(result, sender_session=sender_id, sender_call=call, job=job)))
-    return 0 if reply.returncode == 0 and result["outcome"] == "settled" else 2
+    return 0 if code == 0 and result["outcome"] == "settled" else 2
 
 
 def main():
@@ -266,12 +388,14 @@ def main():
     check.add_argument("--depends-on", type=work_key, action="append", default=[])
     send = commands.add_parser("dispatch", help="submit a worker handoff and arm follow-up observation")
     send.add_argument("work", type=work_key)
-    send.add_argument("worker", choices=[role for role in AGENTS if role != "michael"])
+    send.add_argument("worker", choices=WORKERS)
     send.add_argument("operation", help="stable stage and revision for this assignment")
     send.add_argument("--depends-on", type=work_key, action="append", default=[])
     send.add_argument("--timeout-ms", type=int, default=300000)
+    send.add_argument("--on-refusal", type=Path, help="JSON for one verified independent assignment")
     watcher = commands.add_parser("_follow", help=argparse.SUPPRESS)
     watcher.add_argument("job")
+    watcher.add_argument("timeout_ms", type=int)
     args = parser.parse_args()
     ledger = open_ledger(STATE_DIR)
     try:
@@ -285,10 +409,11 @@ def main():
                 return dispatch(source, ledger, args)
             if args.action == "_follow":
                 try:
-                    follow(source, ledger, args.job)
+                    follow(source, ledger, args.job, args.timeout_ms)
                 except Exception:
                     with ledger:
-                        ledger.execute("UPDATE handoffs SET outcome='observer-error' WHERE job=?", (args.job,))
+                        ledger.execute("UPDATE handoffs SET outcome='observer-error' WHERE job=? AND outcome='armed'",
+                                       (args.job,))
                     raise
                 return 0
             row = assigned(args.agent)
@@ -306,5 +431,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (Blocked, sqlite3.Error, OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+    except (Blocked, argparse.ArgumentTypeError, sqlite3.Error, OSError, KeyError, TypeError,
+            ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"handoff inspection unavailable: {error}")
