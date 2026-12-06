@@ -2,11 +2,14 @@
 // Exercise the installed OpenCode v2 callback with a private socket and fake session.
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import console from 'node:console';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { pathToFileURL } from 'node:url';
 
 const pluginPath = process.argv[2];
