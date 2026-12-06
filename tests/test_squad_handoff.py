@@ -4,7 +4,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import squad_handoff as handoff
@@ -93,18 +95,22 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaises(handoff.Blocked):
             handoff.inspect_turn(self.source, "ryan", "michael", "receipt")
 
-    def test_can_schedule_unused_continuation_but_never_resend_uncertain_delivery(self):
+    def test_withheld_and_uncertain_reservations_are_never_reassigned(self):
         sender = {"pane_id": "pane", "agent_session": {"value": "michael"}}
         key = (self.ledger, "FIX-2", "pam", "review-v1", sender, "call")
         with self.ledger:
             handoff.reserve(*key, "unused", "pam-session", "withheld")
             self.ledger.execute("INSERT INTO continuations VALUES(?,?,?,?,?)",
                                 ("original", "unused", "pam-pane", 1, "{}"))
-            handoff.reserve(*key, "new", "pam-session", "unconfirmed")
         with self.assertRaises(handoff.Blocked), self.ledger:
-            handoff.reserve(*key, "duplicate", "pam-session", "arming")
+            handoff.reserve(*key, "new", "pam-session", "unconfirmed")
+        reopened = handoff.open_ledger(self.state)
+        self.addCleanup(reopened.close)
+        with self.assertRaises(handoff.Blocked), reopened:
+            handoff.reserve(reopened, "FIX-2", "ryan", "review-v1", sender, "call",
+                            "duplicate", "another-session", "arming")
         self.assertEqual(self.ledger.execute("SELECT job,outcome FROM handoffs").fetchall(),
-                         [("new", "unconfirmed")])
+                         [("unused", "withheld")])
 
     def test_held_dependency_withholds_queued_assignment_before_submission(self):
         self.add("error", "assistant", finish="refusal")
@@ -120,6 +126,126 @@ class HandoffTests(unittest.TestCase):
             handoff.continue_independent(self.source, self.ledger, "trigger", "receipt", 1000)
             submit.assert_not_called()
         self.assertEqual(self.ledger.execute("SELECT outcome FROM handoffs").fetchone(), ("withheld",))
+
+    def reserve_worker(self, job="job"):
+        sender = {"pane_id": "sender-pane", "agent_session": {"value": "michael"}}
+        with self.ledger:
+            handoff.reserve(self.ledger, "FIX-1", "ryan", "rev-1", sender,
+                            "call", job, "ryan", "armed")
+
+    def test_sender_success_cannot_settle_missing_worker_receipt(self):
+        self.add("call", "assistant", finish="tool-calls")
+        self.add("follow", "synthetic", metadata={"source": "shell", "jobID": "job", "shellID": "job"})
+        self.add("sender-idle", "idle", outcome="succeeded")
+        self.reserve_worker()
+        with self.ledger:
+            self.ledger.execute("UPDATE handoffs SET outcome='arming' WHERE job='job'")
+        fake = self.state / "session.db"
+        fake.touch()
+        with patch.object(handoff, "SESSION_DB", fake):
+            handoff.follow(self.source, self.ledger, "job", 10)
+        self.assertEqual(self.ledger.execute(
+            "SELECT worker_turn,outcome,sender_outcome,followup FROM handoffs WHERE job='job'"
+        ).fetchone(), (None, "armed", "settled", "follow"))
+
+    def test_timeout_late_exact_worker_refusal_reconciles_without_resend(self):
+        self.reserve_worker()
+        with patch.object(handoff, "ready_worker", return_value=("worker-pane", "ryan")), \
+             patch.object(handoff.subprocess, "run", side_effect=subprocess.TimeoutExpired("herdr", 1)) as send:
+            with self.assertRaisesRegex(handoff.Blocked, "uncertain"):
+                handoff.submit(self.source, self.ledger, "FIX-1", "ryan",
+                               ("worker-pane", "ryan"), "job", "fixture", 10)
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(self.ledger.execute(
+            "SELECT worker_turn,outcome FROM handoffs WHERE job='job'").fetchone(), (None, "unconfirmed"))
+        self.add("late", "user", role="ryan", text="fixture\n\n[squad handoff job]")
+        self.add("refused", "assistant", role="ryan", finish="refusal")
+        result = handoff.reconcile_worker(self.source, self.ledger, "job")
+        self.assertEqual(result["outcome"], "provider-refusal")
+        self.assertEqual(self.ledger.execute(
+            "SELECT worker_turn,outcome FROM handoffs WHERE job='job'").fetchone(),
+            ("late", "provider-refusal"))
+        self.assertEqual(handoff.held_work(self.ledger, "FIX-1", []), ["FIX-1"])
+        self.assertEqual(send.call_count, 1)
+
+    def test_multiple_matching_receipts_never_settle(self):
+        self.reserve_worker()
+        with self.ledger:
+            self.ledger.execute("UPDATE handoffs SET worker_start=0,assignment=? WHERE job='job'",
+                                ("fixture\n\n[squad handoff job]",))
+        for message in ("one", "two"):
+            self.add(message, "user", role="ryan", text="fixture\n\n[squad handoff job]")
+        self.assertEqual(handoff.reconcile_worker(self.source, self.ledger, "job")["outcome"],
+                         "unconfirmed")
+        self.assertEqual(self.ledger.execute(
+            "SELECT worker_turn,outcome FROM handoffs WHERE job='job'").fetchone(),
+            (None, "unconfirmed"))
+
+    def test_nonzero_cli_with_and_without_exact_terminal_evidence(self):
+        for with_evidence in (False, True):
+            with self.subTest(evidence=with_evidence), tempfile.TemporaryDirectory() as tmp:
+                ledger = handoff.open_ledger(Path(tmp))
+                self.addCleanup(ledger.close)
+                sender = {"pane_id": "pane", "agent_session": {"value": "michael"}}
+                with ledger:
+                    handoff.reserve(ledger, "FIX-4", "ryan", "v1", sender, "call",
+                                    "other", "ryan", "armed")
+                def runner(*args, **kwargs):
+                    if with_evidence:
+                        self.add("exact", "user", role="ryan", text="work\n\n[squad handoff other]")
+                        self.add("worker-idle", "idle", role="ryan", outcome="succeeded")
+                    return SimpleNamespace(returncode=7)
+                with patch.object(handoff, "ready_worker", return_value=("pane", "ryan")), \
+                     patch.object(handoff.subprocess, "run", side_effect=runner):
+                    code, result = handoff.submit(self.source, ledger, "FIX-4", "ryan",
+                                                  ("pane", "ryan"), "other", "work", 10)
+                self.assertEqual(code, 7)
+                self.assertEqual(result["outcome"], "settled" if with_evidence else "unconfirmed")
+                self.assertEqual(ledger.execute("SELECT cli_status FROM handoffs").fetchone(), (7,))
+
+    def test_all_detached_continuations_withheld_without_transport_boundary(self):
+        sender = {"pane_id": "pane", "agent_session": {"value": "michael"}}
+        with self.ledger:
+            handoff.reserve(self.ledger, "FIX-2", "pam", "v1", sender, "call", "next", "pam", "queued")
+            self.ledger.execute("INSERT INTO continuations VALUES(?,?,?,?,?)",
+                                ("trigger", "next", "pam-pane", handoff.time.time() + 60,
+                                 json.dumps({"work": "FIX-2", "depends_on": []})))
+        with patch.object(handoff, "submit") as send, patch.object(handoff, "ready_worker") as ready:
+            handoff.continue_independent(self.source, self.ledger, "trigger", "follow", 10)
+            send.assert_not_called()
+            ready.assert_not_called()
+        self.assertEqual(self.ledger.execute("SELECT outcome FROM handoffs").fetchone(), ("withheld",))
+
+    def test_detached_race_scenarios_do_not_even_attempt_availability_or_send(self):
+        scenarios = ("late-hold", "expiry", "session-change", "pane-change",
+                     "availability-change", "held-grandparent", "unknown-closure")
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                ledger = handoff.open_ledger(Path(tmp))
+                self.addCleanup(ledger.close)
+                sender = {"pane_id": "pane", "agent_session": {"value": "michael"}}
+                with ledger:
+                    handoff.reserve(ledger, "FIX-2", "pam", "v1", sender, "call",
+                                    "next", "pam-session", "queued")
+                    ledger.execute("INSERT INTO continuations VALUES(?,?,?,?,?)",
+                                   ("trigger", "next", "old-pane",
+                                    0 if scenario == "expiry" else handoff.time.time() + 60,
+                                    json.dumps({"work": "FIX-2", "depends_on": []})))
+                if scenario in ("late-hold", "held-grandparent"):
+                    other = handoff.open_ledger(Path(tmp))
+                    with other:
+                        other.execute("INSERT INTO holds(session,turn,work,agent,pane,evidence,reason) "
+                                      "VALUES(?,?,?,?,?,?,?)",
+                                      ("s", "t", "FIX-2" if scenario == "late-hold" else "FIX-9",
+                                       "pam", "pane", "e", "refusal"))
+                    other.close()
+                with patch.object(handoff, "submit") as submit, \
+                     patch.object(handoff, "ready_worker") as available:
+                    handoff.continue_independent(self.source, ledger, "trigger", "follow", 10)
+                    submit.assert_not_called()
+                    available.assert_not_called()
+                self.assertEqual(ledger.execute(
+                    "SELECT outcome,worker_turn FROM handoffs").fetchone(), ("withheld", None))
 
 
 if __name__ == "__main__":

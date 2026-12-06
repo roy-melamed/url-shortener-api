@@ -165,7 +165,7 @@ to stop.
 A timeout, stalled submission or missing final marker requires reconciliation.
 Read the recipient's actual request and subsequent response. Keep an uncertain
 handoff on hold. Resubmit only after positively verifying non-delivery and
-continued authorization. A delivered request with an incomplete result needs
+continued authorization. Never retry or reroute refused work. A delivered request with an incomplete result needs
 disposition against its artifacts.
 
 The observer follows the handoff job’s synthetic completion in Michael’s
@@ -174,27 +174,20 @@ message. Duplicate terminal notifications share one hold. This happens even if
 Michael cannot run another tool. The private ledger retains the sender session,
 shell call, job, worker session, worker request and follow-up message IDs.
 
-When another assignment is ready for unattended execution, Michael selects it
-from the approved backlog before dispatch. Verify its scope, owner, revision,
-dependencies (including transitive blockers), evidence and any activation or
-human gates. Choose work that can finish independently of the primary ticket.
-Pass `--on-refusal /absolute/path/to/plan.json` to the same dispatch command.
-Michael prepares this private JSON file with the following fields:
+Detached continuation is **withheld**, even when a plan is supplied. The
+pane-only transport cannot enforce exact recipient session, expiry, holds and a
+verified complete revision-specific transitive prerequisite closure atomically
+at submission. A caller's flat dependency list is not proof of completeness.
+Enabling this requires a separately reviewed authenticated submission boundary
+that enforces all of those conditions; a check followed by a pane-only prompt
+is not sufficient. No live activation follows from this fixture.
 
-| Field | Value |
-| --- | --- |
-| `work`, `worker`, `operation` | Independent issue key, assigned worker role and stable stage/revision |
-| `depends_on` | Array of all blocking prerequisite issue keys, empty when there are none |
-| `prompt`, `completion_marker` | Full authorized assignment including its evidence requirement, and the exact final marker on a line of its own |
-
-The command reserves the independent assignment without sending it. After a
-confirmed refusal on Michael’s bound follow-up, the detached observer records
-the hold, checks the independent ticket and its prerequisites for holds, and
-claims the queued assignment once. It rechecks the original worker pane and
-session before submission. The plan expires five minutes after the primary
-wait budget elapses. A successful worker turn and its matching final marker
-settle the handoff. Verify its durable artifact before advancing a workflow
-stage. An uncertain delivery keeps its reservation for investigation.
+The ledger reserves each work/operation across roles and sessions. An
+uncertain or withheld reservation is not silently reassigned. A sender
+follow-up outcome is separate from the worker outcome: sender success cannot
+settle a worker delivery. Use `python3 scripts/squad_handoff.py reconcile JOB`
+to observe the original exact worker receipt and terminal outcome without
+sending another prompt. Missing or ambiguous evidence remains unconfirmed.
 
 For investigation, `python3 scripts/squad_handoff.py observe ROLE ISSUE TURN`
 reads a known initiating user or synthetic message in the assigned session.

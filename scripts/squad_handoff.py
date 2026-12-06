@@ -87,10 +87,20 @@ def open_ledger(directory):
         sender_session TEXT NOT NULL, sender_pane TEXT NOT NULL, sender_call TEXT NOT NULL,
         job TEXT NOT NULL UNIQUE, worker_session TEXT NOT NULL, worker_turn TEXT,
         followup TEXT, outcome TEXT NOT NULL DEFAULT 'arming',
-        PRIMARY KEY(work, worker, operation))""")
+        sender_outcome TEXT, worker_start INTEGER, worker_pane TEXT, assignment TEXT, cli_status INTEGER,
+        PRIMARY KEY(work, operation))""")
     db.execute("""CREATE TABLE IF NOT EXISTS continuations (
         trigger_job TEXT PRIMARY KEY, job TEXT NOT NULL UNIQUE, worker_pane TEXT NOT NULL,
         ready_until REAL NOT NULL, assignment TEXT NOT NULL)""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(handoffs)")}
+    if not {"sender_outcome", "worker_start", "worker_pane", "assignment", "cli_status"} <= columns:
+        db.close()
+        raise Blocked("unsupported handoff ledger schema; no automatic migration")
+    primary = [row[1] for row in sorted(db.execute("PRAGMA table_info(handoffs)"),
+                                      key=lambda row: row[5]) if row[5]]
+    if primary != ["work", "operation"]:
+        db.close()
+        raise Blocked("unsupported handoff ledger key; no automatic migration")
     return db
 
 
@@ -197,16 +207,13 @@ def shell_job(source, session):
 
 
 def reserve(ledger, work, worker, operation, sender, call, job, worker_id, outcome):
-    # A withheld continuation never reached submit(). Release only its unused
-    # key. The original plan and trigger remain in the continuations table.
-    ledger.execute("""
-        DELETE FROM handoffs WHERE work=? AND worker=? AND operation=?
-          AND outcome='withheld' AND worker_turn IS NULL AND job IN (SELECT job FROM continuations)
-    """, (work, worker, operation))
+    # Work/operation remains reserved across roles and restarts, including
+    # withheld or uncertain submissions; reassignment requires a separate,
+    # explicitly authorized disposition which this fixture does not provide.
     saved = ledger.execute("""
         INSERT INTO handoffs(work,worker,operation,sender_session,sender_pane,sender_call,
                              job,worker_session,outcome) VALUES(?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(work,worker,operation) DO NOTHING
+        ON CONFLICT(work,operation) DO NOTHING
     """, (work, worker, operation, sender["agent_session"]["value"], sender["pane_id"], call,
           job, worker_id, outcome))
     if not saved.rowcount:
@@ -220,21 +227,53 @@ def submit(source, ledger, work, role, binding, job, prompt, timeout_ms):
     start, = source.execute("SELECT coalesce(max(seq),0) FROM session_message WHERE session_id=?",
                             (session,)).fetchone()
     assignment = f"{prompt}\n\n[squad handoff {job}]"
+    with ledger:
+        updated = ledger.execute(
+            "UPDATE handoffs SET worker_start=?,worker_pane=?,assignment=?,outcome='unconfirmed' "
+            "WHERE job=? AND worker_session=? AND worker_start IS NULL",
+            (start, pane, assignment, job, session))
+        if updated.rowcount != 1:
+            raise Blocked("handoff already submitted or identity mismatch")
     # A failed or ambiguous submission keeps its reservation. Never resend.
-    reply = subprocess.run([str(HERDR), "agent", "prompt", pane, assignment,
-                            "--wait", "--timeout", str(timeout_ms)], capture_output=True,
-                           timeout=timeout_ms / 1000 + 10)
+    try:
+        reply = subprocess.run([str(HERDR), "agent", "prompt", pane, assignment,
+                                "--wait", "--timeout", str(timeout_ms)], capture_output=True,
+                               timeout=timeout_ms / 1000 + 10)
+    except (subprocess.SubprocessError, OSError):
+        reconcile_worker(source, ledger, job)
+        raise Blocked("submission outcome uncertain; inspect the reserved handoff") from None
+    with ledger:
+        ledger.execute("UPDATE handoffs SET cli_status=? WHERE job=?", (reply.returncode, job))
+    result = reconcile_worker(source, ledger, job, wait_seconds=3)
+    return reply.returncode, result
+
+
+def reconcile_worker(source, ledger, job, wait_seconds=0):
+    """Observe only the original submitted worker turn; never submit again."""
+    row = ledger.execute(
+        "SELECT work,worker,worker_session,worker_start,assignment,worker_turn,worker_pane FROM handoffs WHERE job=?",
+        (job,)).fetchone()
+    if not row:
+        raise Blocked("unknown handoff")
+    work, role, session, start, assignment, recorded, pane = row
+    if start is None or assignment is None:
+        raise Blocked("no durable submission identity")
     receipts = source.execute("""
         SELECT id FROM session_message WHERE session_id=? AND seq>? AND type='user'
           AND rtrim(replace(json_extract(data,'$.text'),char(13),''),char(32,9,10))=?
     """, (session, start, assignment)).fetchall()
-    if len(receipts) != 1:
-        raise Blocked("delivery unconfirmed; inspect the reserved handoff")
+    if len(receipts) != 1 or (recorded is not None and receipts[0][0] != recorded):
+        with ledger:
+            ledger.execute("UPDATE handoffs SET outcome='unconfirmed' WHERE job=?", (job,))
+        return {"outcome": "unconfirmed"}
     turn = receipts[0][0]
     with ledger:
         ledger.execute("UPDATE handoffs SET worker_turn=? WHERE job=?", (turn, job))
-    result = monitor(source, ledger, role, pane, session, turn, work, 3)
-    return reply.returncode, result
+    # Pane is attribution only; immutable role/session/turn prove the record.
+    result = monitor(source, ledger, role, pane, session, turn, work, wait_seconds)
+    with ledger:
+        ledger.execute("UPDATE handoffs SET outcome=? WHERE job=?", (result["outcome"], job))
+    return result
 
 
 def has_final_marker(source, session, turn, idle, marker):
@@ -267,26 +306,11 @@ def continue_independent(source, ledger, trigger_job, followup, timeout_ms):
         if not row:
             return
         job, pane, ready_until, assignment, session = row
-        plan = json.loads(assignment)
-        if held_work(ledger, plan["work"], plan["depends_on"]) or time.time() >= ready_until:
-            ledger.execute("UPDATE handoffs SET outcome='withheld' WHERE job=?", (job,))
-            return
-        # Claim before touching the PTY. No observer may redeliver a claim
-        # whose first submission may have reached the worker.
-        ledger.execute("UPDATE handoffs SET outcome='submitting',followup=? WHERE job=?", (followup, job))
-    outcome = "unconfirmed"
-    try:
-        code, result = submit(source, ledger, plan["work"], plan["worker"], (pane, session),
-                              job, plan["prompt"], timeout_ms)
-        if result["outcome"] == "settled":
-            if code == 0 and has_final_marker(source, session, result["turn"], result["evidence"],
-                                              plan["completion_marker"]):
-                outcome = "settled"
-        elif result["outcome"] != "pending":
-            outcome = result["outcome"]
-    finally:
-        with ledger:
-            ledger.execute("UPDATE handoffs SET outcome=? WHERE job=?", (outcome, job))
+        # The current pane-only transport cannot atomically enforce session,
+        # expiry, holds and a verified transitive dependency closure at send.
+        # Never submit a detached continuation until such a boundary exists.
+        ledger.execute("UPDATE handoffs SET outcome='withheld',followup=? WHERE job=?",
+                       (followup, job))
 
 
 def follow(source, ledger, job, timeout_ms):
@@ -322,7 +346,8 @@ def follow(source, ledger, job, timeout_ms):
         result = observe(source, ledger, "michael", pane, sender, turn, work)
         if result["outcome"] != "pending":
             with ledger:
-                ledger.execute("UPDATE handoffs SET outcome=? WHERE job=?", (result["outcome"], job))
+                ledger.execute("UPDATE handoffs SET sender_outcome=? WHERE job=?",
+                               (result["outcome"], job))
             if result["outcome"] == "provider-refusal":
                 continue_independent(source, ledger, job, turn, timeout_ms)
             else:
@@ -396,6 +421,8 @@ def main():
     watcher = commands.add_parser("_follow", help=argparse.SUPPRESS)
     watcher.add_argument("job")
     watcher.add_argument("timeout_ms", type=int)
+    reconcile = commands.add_parser("reconcile", help="read back the original worker receipt without resubmission")
+    reconcile.add_argument("job")
     args = parser.parse_args()
     ledger = open_ledger(STATE_DIR)
     try:
@@ -416,6 +443,10 @@ def main():
                                        (args.job,))
                     raise
                 return 0
+            if args.action == "reconcile":
+                result = reconcile_worker(source, ledger, args.job)
+                print(json.dumps(result))
+                return 0 if result["outcome"] == "settled" else 2
             row = assigned(args.agent)
             session = row["agent_session"]["value"]
             result = monitor(source, ledger, args.agent, row["pane_id"], session,

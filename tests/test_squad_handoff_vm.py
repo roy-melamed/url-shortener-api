@@ -81,7 +81,7 @@ def worker(role, directory):
 
 @unittest.skipUnless(HERDR.is_file(), "requires the VM Herdr binary")
 class VMHandoff(unittest.TestCase):
-    def test_sender_refusal_holds_affected_work_and_starts_independent_work_once(self):
+    def test_sender_refusal_holds_affected_work_and_withholds_detached_work(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -194,19 +194,18 @@ class VMHandoff(unittest.TestCase):
         returned("sh_affected", "_duplicate")
         # After the fixture delivers terminal events, the test only reads.
         until(lambda: independent()[0] != "queued" and independent()[0] != "submitting")
-        self.assertEqual(independent(), ("settled", "ses_pam", "req_pam_1", "follow_sh_affected"))
+        self.assertEqual(independent(), ("withheld", "ses_pam", None, "follow_sh_affected"))
         self.assertEqual(json.loads(herdr("agent", "get", "michael"))["result"]["agent"]["agent_status"], "blocked")
         self.assertEqual(received("michael"), [])
-        error_seq, = db.execute("SELECT seq FROM session_message WHERE id='error_followup'").fetchone()
-        self.assertEqual(len(received("pam")), 1)
-        self.assertGreater(received("pam")[0][1], error_seq)
+        self.assertEqual(received("pam"), [])
         self.assertEqual([turn for turn, _ in received("ryan")], ["req_ryan_1"])
-        self.assertEqual((root / "independent-result").read_text(), hashlib.sha256(fixture_input).hexdigest() + "\n")
+        self.assertFalse((root / "independent-result").exists())
         holds = ledger.execute("SELECT work,session,turn,evidence FROM holds").fetchall()
         self.assertEqual(holds, [("FIX-1", "ses_michael", "follow_sh_affected", "error_followup")])
         self.assertEqual(ledger.execute("""
-            SELECT worker_session,worker_turn,followup,outcome FROM handoffs WHERE job='sh_affected'
-        """).fetchone(), ("ses_ryan", "req_ryan_1", "follow_sh_affected", "provider-refusal"))
+            SELECT worker_session,worker_turn,followup,outcome,sender_outcome
+            FROM handoffs WHERE job='sh_affected'
+        """).fetchone(), ("ses_ryan", "req_ryan_1", "follow_sh_affected", "settled", "provider-refusal"))
 
         for key, flags, expected in (("FIX-1", [], 2), ("FIX-3", ["--depends-on", "FIX-1"], 2),
                                      ("FIX-2", [], 0)):
@@ -214,9 +213,8 @@ class VMHandoff(unittest.TestCase):
                                    capture_output=True, text=True)
             self.assertEqual(check.returncode, expected, check.stdout + check.stderr)
             self.assertEqual(json.loads(check.stdout)["held_by"], ["FIX-1"] if expected else [])
-        print("VM evidence: Michael blocked; FIX-1 and FIX-3 (dependent) held; "
-              f"FIX-2 request {received('pam')[0][1]} after refusal {error_seq}; "
-              "one request, one verified result, zero new prompts to Michael.", flush=True)
+        print("VM evidence: Michael blocked; FIX-1 and FIX-3 held; "
+              "FIX-2 withheld, zero worker prompts and zero new prompts to Michael.", flush=True)
 
 
 if __name__ == "__main__":
