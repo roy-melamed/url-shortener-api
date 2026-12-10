@@ -43,6 +43,9 @@ The [CI workflow](.github/workflows/ci.yml) shows the services and environment u
 
 ### Start the HTTP server
 
+> [!WARNING]
+> Run these commands only in a trusted, isolated development environment. The Compose stack publishes PostgreSQL and development tools on all host interfaces with development credentials, and the API listens on `0.0.0.0`. Using `localhost` in a request does not restrict the listeners. Keep this stack off shared and internet-accessible hosts.
+
 ```sh
 cp .env.example .env
 docker compose up -d
