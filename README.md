@@ -1,103 +1,81 @@
 # URL Shortener API
 
-A privacy-first URL shortener delivered as an **API + database only** — no frontend.
-Accounts with dual authentication (API keys + JWT), link CRUD with auto-generated and
-custom slugs, idempotent creation, fast anonymous redirects (302 / 410 / 404),
-aggregate-only analytics, QR codes, per-user rate limiting, risk-triggered CAPTCHA —
-deployed serverless (AWS Lambda + API Gateway HTTP API) against the existing
-PostgreSQL on AWS RDS.
+**Built end to end by [AI Squad](https://github.com/roy-melamed/ai-squad), with a human product owner.**
 
-- Product source of truth: [`PRD.md`](./PRD.md) (Approved, 2026-10-08 — immutable)
-- Requirements: [`specs/url-shortener-api/requirements.md`](./specs/url-shortener-api/requirements.md)
-- Architecture: [`specs/url-shortener-api/design.md`](./specs/url-shortener-api/design.md)
+A TypeScript and Fastify API for creating short links, redirecting visitors, managing links and reading aggregate analytics. PostgreSQL stores the links. Owners can also download QR codes.
 
-> **Repository state:** this foundation baseline (URL-18) provides the repo, tooling,
-> config contract, and module boundaries. The Fastify app entrypoint (`src/index.ts`),
-> the docker-compose stack, the CDK infrastructure, and the first DB migrations land
-> with the follow-up tickets **URL-7** (scaffolding) and **URL-8** (schema &
-> migrations) — commands below that depend on them are noted as such.
+[How the squad built it](https://github.com/roy-melamed/ai-squad/blob/main/projects/url-shortener.md) · [OpenAPI contract](tests/contract/openapi.json) · [Integration tests](tests/integration/link-creation-http.test.ts) · [Architecture](specs/url-shortener-api/design.md)
 
-## Prerequisites
+## From request to redirect
 
-- **Node.js 22 LTS** (or newer; `engines.node` enforces `>=22`) and npm
-- **Docker + Docker Compose** (for the local PostgreSQL / Jaeger / MailHog stack — URL-7)
+A verified owner sends a destination to `POST /v1/links` using a bearer credential. The API returns `201 Created` with a short URL. This example shows selected fields and uses a fictional host.
 
-## Install
-
-```bash
-npm install
+```json
+{
+  "slug": "r7Qk2Lm",
+  "shortUrl": "https://short.example/r7Qk2Lm"
+}
 ```
 
-## Configure the environment
+A visitor requests `GET /r7Qk2Lm`. The API returns a `302` redirect with the destination in `Location` and `Cache-Control: no-store`. The [creation transaction](src/links/postgres-create-store.ts) and [redirect service](src/redirect/service.ts) show both sides of the flow.
 
-```bash
-cp .env.example .env   # then edit as needed
+## Where humans and agents worked together
+
+Roy Melamed set product goals, narrowed the MVP, reviewed acceptance evidence and authorized the private demo. Michael coordinated the work. Jim defined acceptance criteria. Dwight designed the system and reviewed changes. Ryan implemented the API and its tests. Pam independently verified the result.
+
+One bug shows why the roles were separate. The [creation feature](https://github.com/roy-melamed/url-shortener-api/pull/30) passed component tests, but Pam found that the shipped HTTP entry points did not expose the route. The squad [fixed the wiring](https://github.com/roy-melamed/url-shortener-api/pull/31) and [documented the failure and correction](docs/http-runtime-composition.md).
+
+The private demonstration ran on an ARM64 Oracle VM. Verification covered authentication, creation, redirects, missing links, restart persistence and local backup recovery. The AWS infrastructure in this repository describes a separate deployment option. Production release requires a separate human decision.
+
+## Explore locally
+
+Use a current Node.js 22 release with TypeScript stripping support, npm and Docker Compose. Start with the tests or inspect the [API schema](tests/contract/openapi.json). The [product brief](PRD.md) and [requirements](specs/url-shortener-api/requirements.md) describe the wider product scope.
+
+```sh
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run build
 ```
 
-`.env.example` enumerates every environment variable with placeholders only.
-**Endpoints and secrets are environment-specific and never hardcoded** (design §6.2,
-§9.4): locally they come from the gitignored `.env`; in the cloud they are injected at
-deploy time via Secrets Manager / CDK outputs. Never commit real credentials.
+The [CI workflow](.github/workflows/ci.yml) shows the services and environment used for integration tests. Coverage thresholds for branches, functions, lines and statements in `src/auth` and `src/links` are 90%.
 
-Note the `REDIRECT_STATUS` contract: **default 302 — fixed by AD-1/AC-FR-4.1;
-changing it requires a new human decision.** Config validation blocks any non-302
-value unless the explicit override flag `REDIRECT_STATUS_ALLOW_NON_DEFAULT=true` is
-set (and it warns loudly even then).
+### Start the HTTP server
 
-## Run locally (FR-9.3 / NFR-7)
+> [!WARNING]
+> Run these commands only in a trusted, isolated development environment. The Compose stack publishes PostgreSQL and development tools on all host interfaces with development credentials, and the API listens on `0.0.0.0`. Using `localhost` in a request does not restrict the listeners. Keep this stack off shared and internet-accessible hosts.
 
-```bash
-docker compose up -d   # local PostgreSQL (+ Jaeger, MailHog) — stack provided by URL-7
-npm run migrate        # apply DB migrations — first migrations provided by URL-8
-npm run dev            # local dev server (src/index.ts entrypoint — provided by URL-7)
+```sh
+cp .env.example .env
+docker compose up -d
 ```
 
-The same Fastify application runs locally as a plain Node HTTP server and, in AWS,
-behind API Gateway via the Lambda adapter — no cloud emulation needed for development.
+Configure your local PostgreSQL connection in `DATABASE_URL`. Set `PUBLIC_BASE_URL`, `JWT_PUBLIC_KEY_PEM`, `JWT_ISSUER`, `JWT_AUDIENCE` and `JWT_KEY_ID` for your own environment. The server validates the public verification key at startup. See [runtime configuration](docs/http-runtime-composition.md) and [bearer authentication](docs/bearer-api-key-auth.md). Keep credentials and local configuration out of Git.
 
-## Test
-
-```bash
-npm test              # vitest with coverage — includes the coverage gate below
-npm run test:coverage # same as npm test (explicit alias)
-npm run typecheck     # tsc --noEmit (strict)
-npm run lint          # eslint (includes the portability-seam rule)
-npm run format        # prettier --write
+```sh
+npm run migrate
+npm run dev
 ```
 
-**Coverage gate (design §7):** `npm test` enforces **90% line coverage on
-`src/auth` and `src/links`** — the run fails when the thresholds are unmet. URL-7's
-CI executes the same commands; no merge without green lint + tests.
+With the default port, check the running server from another terminal.
 
-**Portability seam (FR-9.3, design §3.9):** ESLint fails any domain module
-(`src/{auth,links,analytics,qr,geo}`) that imports a Lambda/API Gateway adapter or a
-cloud provider SDK directly. Cloud adapters belong in the entrypoint/platform layer;
-domain code stays portable and unit-testable without cloud emulation.
-
-## Build & start (production-shape)
-
-```bash
-npm run build   # tsc → dist/
-npm start       # node dist/index.js
+```sh
+curl http://127.0.0.1:3000/healthz
+curl http://127.0.0.1:3000/readyz
 ```
 
-## Repository layout
+Creating a link requires a verified account and a valid credential. The private demo's credentials are never distributed with the repository. The default redirect status is fixed at `302` by AD-1 and AC-FR-4.1. Changing it requires a recorded human decision and the explicit configuration override.
 
-```
-src/
-  auth/        # accounts, sessions, API keys, OAuth        (design §3.9 module)
-  links/       # link CRUD, slug handling                   (design §3.9 module)
-  analytics/   # read-only aggregate analytics              (design §3.9 module)
-  qr/          # on-demand PNG/SVG QR codes                  (design §3.9 module)
-  geo/         # transient request-time GeoIP (IP never persisted — AD-2)
-  platform/    # shared platform layer: config contract, redirect response
-migrations/    # node-pg-migrate migrations                 (URL-8 owns content)
-infra/         # AWS CDK infrastructure                     (URL-7 owns content)
-tests/
-  unit/        # vitest unit tests
-  integration/ # vitest integration tests (real HTTP via supertest)
-  contract/    # OpenAPI/schema contract tests               (URL-23 owns content)
-```
+## Code map
 
-Domain modules import nothing from Lambda/API Gateway or cloud SDKs (enforced by
-`npm run lint`); only the platform/entrypoint layer may touch cloud adapters.
+| Area | Start here |
+| --- | --- |
+| Accounts and API keys | [Authentication](src/auth/) |
+| Creation and owner operations | [Links](src/links/) and [management](src/management/) |
+| Redirects, QR codes and analytics | [Redirects](src/redirect/), [QR](src/qr/) and [analytics](src/analytics/) |
+| Shared HTTP composition | [Runtime](src/platform/http-runtime.ts) |
+| Database and infrastructure | [Migrations](migrations/) and [AWS CDK](infra/) |
+| Contracts and verification | [Tests](tests/) and [CI](.github/workflows/ci.yml) |
+
+Domain modules stay independent of cloud SDKs and Lambda adapters. The local Node server and Lambda HTTP entry point share the same application factory.
