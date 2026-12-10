@@ -80,7 +80,7 @@ Use the assigned name for subsequent prompts and monitoring.
 4. Parse the new pane ID from `.result.pane.pane_id`.
 5. Start the full TUI in that pane with `herdr pane run <JIM_PANE_ID> "opencode"`, then select Jim's configured agent in the TUI. For a previously saved Jim conversation, resume the exact recorded ID with `scripts/restore-ai-squad.sh --agent jim`.
 6. Wait for Herdr to detect Jim using `herdr agent list`; verify the reported session ID and current `idle`/`working`/`blocked` state.
-7. Send Jim the approved PRD path using `herdr agent prompt`.
+7. Send Jim the approved PRD path through the handoff command below.
 8. Monitor Jim's progress using `herdr agent get` and `herdr agent read`.
 9. Verify the requirements file exists before advancing.
 
@@ -89,7 +89,7 @@ Use the assigned name for subsequent prompts and monitoring.
 - Never guess pane IDs.
 - Never launch an agent into an occupied pane.
 - Never assume `agent_prompt_stalled` means the prompt was not delivered.
-- Inspect the target pane before retrying a prompt.
+- Check the assigned session for delivery before considering another prompt.
 - Use the agent's configured model.
 - If launching or monitoring fails, report the failure rather than silently performing Jim's work.
 
@@ -116,11 +116,32 @@ user-driven: the agent completes, goes idle, and nothing advances until
 the human intervenes. That reads as a hang even when every agent is
 healthy.
 
-After every `herdr agent prompt`:
+Before dispatch, check the candidate ticket and all its blocking prerequisites
+with `python3 scripts/squad_handoff.py check ISSUE [--depends-on ISSUE ...]`
+(repeat the flag for each dependency). A clear result covers provider holds
+only. Verify approved scope, dependencies, role and all ordinary workflow gates.
+Record the live named agent's pane, session ID, state_change_seq and completion_seq
+from `herdr agent get ROLE`. Inspect the session for the same task, revision
+and expected result. Monitor an existing delivery and let unrelated active work
+settle before submitting. Never submit into a blocked pane.
 
-1. `herdr agent wait <PANE_ID> --until idle --timeout <ms>` — block on
-   completion. Use `--background` semantics (a background command) for
-   long jobs so you are notified when it returns.
+1. From Michael’s assigned OpenCode session, submit each new worker assignment
+   with the shell tool in **background mode**. Use `exec` so OpenCode’s recorded
+   shell PID identifies this dispatch. Supply the assignment on standard input:
+
+   ```sh
+   exec python3 scripts/squad_handoff.py dispatch ISSUE ROLE OPERATION <<'ASSIGNMENT'
+   Assignment, revision, required evidence and final marker.
+   ASSIGNMENT
+   ```
+
+   Use the same operation key for the same stage and revision on every attempt.
+   Include each blocking prerequisite with `--depends-on ISSUE`. The command
+   binds Michael’s live session and shell call to its background job ID, reserves
+   the assignment and starts a detached observer before submitting to the worker.
+   Herdr waits for idle, done or blocked. Verify the returned worker session and
+   request ID, final marker and durable evidence. An uncertain result or a
+   duplicate reservation requires inspection. Never fall back to a raw prompt.
 2. Verify Jira status, linked deliverables, artifacts/commits on disk, and
    required submitted GitHub reviews. Check attribution only when a Jira
    milestone comment is warranted; do not require comments for every handoff.
@@ -141,9 +162,40 @@ explicitly with a `DECISION NEEDED:` line naming the options. A passive
 progress report while an agent is working is never an acceptable place
 to stop.
 
-If `herdr agent wait` times out, read the pane and re-prompt or
-escalate. Reaching `idle` is not proof of delivery — confirm the
-artifact before claiming success or failure.
+A timeout, stalled submission or missing final marker requires reconciliation.
+Read the recipient's actual request and subsequent response. Keep an uncertain
+handoff on hold. Resubmit only after positively verifying non-delivery and
+continued authorization. Never retry or reroute refused work. A delivered request with an incomplete result needs
+disposition against its artifacts.
+
+The observer follows the handoff job’s synthetic completion in Michael’s
+original session and records a structured refusal against that exact follow-up
+message. Duplicate terminal notifications share one hold. This happens even if
+Michael cannot run another tool. The private ledger retains the sender session,
+shell call, job, worker session, worker request and follow-up message IDs.
+
+Detached continuation is **withheld**, even when a plan is supplied. The
+pane-only transport cannot enforce exact recipient session, expiry, holds and a
+verified complete revision-specific transitive prerequisite closure atomically
+at submission. A caller's flat dependency list is not proof of completeness.
+Enabling this requires a separately reviewed authenticated submission boundary
+that enforces all of those conditions; a check followed by a pane-only prompt
+is not sufficient. No live activation follows from this fixture.
+
+The ledger reserves each work/operation across roles and sessions. An
+uncertain or withheld reservation is not silently reassigned. A sender
+follow-up outcome is separate from the worker outcome: sender success cannot
+settle a worker delivery. Use `python3 scripts/squad_handoff.py reconcile JOB`
+to observe the original exact worker receipt and terminal outcome without
+sending another prompt. Missing or ambiguous evidence remains unconfirmed.
+
+For investigation, `python3 scripts/squad_handoff.py observe ROLE ISSUE TURN`
+reads a known initiating user or synthetic message in the assigned session.
+Inspect both roles and the worktree before attributing a failure.
+Preserve the affected worktree and provider response at its original message
+ID. Leave refused work and its dependents on hold for authorized disposition.
+Continue checking independent, authorized tickets in their existing assigned
+sessions. Never replay or reroute the refused operation to clear the queue.
 
 ## Safety
 
