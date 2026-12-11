@@ -43,6 +43,7 @@ jobs:
           python-version: '3.12'
       - run: npm run check:watcher-offline
       - run: npm run test:watcher-offline
+      - run: python3 -B -m unittest discover -s tests/frozen-candidate-handoff -v
       - run: npm test
         env:
           TEST_ACCOUNT_DATABASE_URL: postgres://postgres@127.0.0.1:5432/account_auth_test
