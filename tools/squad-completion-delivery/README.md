@@ -20,4 +20,13 @@ recipient delivery, storage recovery and read-only diagnostic exposure remain
 separate blocked work. No installation, activation, real notification, worker
 replay, Jira action or scheduler change is provided.
 
+The fixture binds the fence to a producer and epoch, and retains declared
+prerequisites separately from the complete bound closure. Its simulated
+transaction reserves both completion and exact recipient; unresolved attempts
+retain the recipient across reopen. Native receipts are immutable typed facts,
+unique by recipient session/message and session/sequence, with conflicting
+evidence pinned rather than retried. Reasons and last verified steps are bounded
+in the claim or diagnostic and a saturated fixture withholds new reservations.
+None of these supplied facts proves real producer or receipt authority.
+
 Run `python3 -B -m unittest discover -s tools/squad-completion-delivery -p 'test_*.py' -v`.

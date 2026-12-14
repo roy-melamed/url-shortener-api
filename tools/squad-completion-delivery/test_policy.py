@@ -4,7 +4,7 @@ import json
 import unittest
 
 from policy import (
-    Binding, Claim, Diagnostic, Observation, Proof, Recipient, State, Store,
+    Binding, Claim, Diagnostic, Observation, Proof, Receipt, Recipient, State, Store,
     consider, reconcile, reserve,
 )
 
@@ -17,14 +17,26 @@ D = Proof.DENIED
 def fixture(route="primary", dependencies=()):
     b = Binding("source", "job1", "work1", "review", "sender1", "call1",
                 "developer", "worker1", "request1", "turn1", "terminal1",
-                "artifact1", "revision1", route, "review1", "digest1", dependencies, 11)
+                "artifact1", "revision1", route, "review1", "digest1", dependencies, 11,
+                "epoch1", tuple(d[0] for d in dependencies))
     r = Recipient("sender1", "pane1", "project1", "michael", 4, V, V)
     return Observation(b, b, b, V, V, V, V, V, V, V, V, V, V, r,
                        "pending", "pending", "none", V)
 
 
 def store():
-    return Store(fence=10, trusted=V)
+    return Store(fence=10, trusted=V, producer="source", producer_epoch="epoch1")
+
+
+def receipt(attempt="attempt1", message="message1", sequence=1, digest="content1",
+            session="sender1", generation=4):
+    return Receipt(attempt, session, "pane1", "project1", generation, message, sequence, digest)
+
+
+def binding_from(raw):
+    raw["dependencies"] = tuple(tuple(d) for d in raw["dependencies"])
+    raw["declared"] = tuple(raw["declared"])
+    return Binding(**raw)
 
 
 def reopened(snapshot):
@@ -33,14 +45,19 @@ def reopened(snapshot):
     claims = []
     for item in raw["claims"]:
         binding = item["binding"]
-        binding["dependencies"] = tuple(tuple(d) for d in binding["dependencies"])
+        binding = binding_from(binding)
         recipient = item["recipient"]
         recipient["ready"] = Proof(recipient["ready"])
         recipient["fenced"] = Proof(recipient["fenced"])
-        claims.append(Claim(Binding(**binding), Recipient(**recipient), State(item["state"]),
-                            item["attempt"], item["content_digest"], item["message"]))
-    return Store(raw["fence"], Proof(raw["trusted"]), tuple(claims),
-                 tuple(Diagnostic(**d) for d in raw["diagnostics"]), raw["watermark"], raw["limit"])
+        receipt_data = item["receipt"]
+        claims.append(Claim(binding, Recipient(**recipient), State(item["state"]),
+                            item["attempt"], item["content_digest"],
+                            Receipt(**receipt_data) if receipt_data is not None else None,
+                            item["reason"], item["last_step"]))
+    diagnostics = tuple(Diagnostic(binding_from(d["binding"]), d["reason"], d["last_step"])
+                        for d in raw["diagnostics"])
+    return Store(raw["fence"], Proof(raw["trusted"]), raw["producer"], raw["producer_epoch"],
+                 tuple(claims), diagnostics, raw["watermark"], raw["limit"], raw["saturated"])
 
 
 class FakeAtomicStore:
@@ -66,8 +83,7 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(state, State.ATTEMPT_RESERVED)
                 self.assertEqual(obs, original)
                 self.assertEqual(s.claims[0].binding, obs.original)
-                s, state, _ = reconcile(s, "source", "job1", "attempt1", "sender1",
-                                         4, "message1", "content1", V)
+                s, state, _ = reconcile(s, "source", "job1", receipt(), V)
                 self.assertEqual(state, State.RECEIPT_VERIFIED)
                 self.assertEqual(consider(reopened(s), obs)[1], State.RECEIPT_VERIFIED)
 
@@ -103,7 +119,12 @@ class PolicyTests(unittest.TestCase):
                     mutated = replace(obs, **{field: value})
                     before = deepcopy(mutated)
                     s, state, reason = reserve(store(), mutated, mutated, "attempt1", "content1")
-                    self.assertEqual((state, reason), (State.BLOCKED, "AUTHORIZATION_UNVERIFIED"))
+                    expected = {"authorization": "AUTHORIZATION_UNVERIFIED",
+                                "dependency_readiness": "DEPENDENCY_UNVERIFIED",
+                                "hold_clear": "HOLD_UNVERIFIED",
+                                "not_parked_or_refused": "PARK_REFUSAL_UNVERIFIED",
+                                "operation_allowed": "OPERATION_UNVERIFIED"}[field]
+                    self.assertEqual((state, reason), (State.BLOCKED, expected))
                     self.assertEqual(s.claims, ())
                     self.assertEqual(mutated, before)
 
@@ -148,16 +169,18 @@ class PolicyTests(unittest.TestCase):
             unchanged, state, _ = reserve(s, obs, obs, "attempt2", "content1")
             self.assertEqual(state, State.ATTEMPT_RESERVED)
             self.assertEqual(unchanged, s)
-        for args in (("other", 4, "message1", "content1", V),
-                     ("sender1", 5, "message1", "content1", V),
-                     ("sender1", 4, "message1", "wrong", V),
-                     ("sender1", 4, "", "content1", V),
-                     ("sender1", 4, "message1", "content1", U)):
-            x, state, _ = reconcile(s, "source", "job1", "attempt1", *args)
+        for r, proof, expected in (
+            (receipt(session="other"), V, "RECEIPT_RECIPIENT_MISMATCH"),
+            (receipt(generation=5), V, "RECEIPT_RECIPIENT_MISMATCH"),
+            (receipt(digest="wrong"), V, "RECEIPT_DIGEST_MISMATCH"),
+            (receipt(message=""), V, "RECEIPT_INVALID"),
+            (receipt(), U, "RECEIPT_PROOF_UNVERIFIED"),
+        ):
+            x, state, reason = reconcile(s, "source", "job1", r, proof)
             self.assertEqual(state, State.UNCERTAIN)
+            self.assertEqual(reopened(x).claims[0].reason, expected)
             self.assertEqual(reserve(reopened(x), obs, obs, "attempt2", "content1")[1], State.UNCERTAIN)
-            x, state, _ = reconcile(reopened(x), "source", "job1", "attempt1",
-                                     "sender1", 4, "message1", "content1", V)
+            x, state, _ = reconcile(reopened(x), "source", "job1", receipt(), V)
             self.assertEqual(state, State.RECEIPT_VERIFIED)
 
     def test_unique_job_and_worker_request(self):
@@ -192,11 +215,11 @@ class PolicyTests(unittest.TestCase):
         for _ in range(4):
             s, state, _ = consider(reopened(s), obs)
             self.assertEqual(state, State.BLOCKED)
-        self.assertEqual(s.diagnostics, (Diagnostic("job1", "AUTHORIZATION_UNVERIFIED", "intake"),))
-        full = replace(store(), limit=1, diagnostics=(Diagnostic("job2", "BLOCKED", "intake"),))
+        self.assertEqual(s.diagnostics, (Diagnostic(obs.original, "HOLD_UNVERIFIED", "intake"),))
+        full = replace(store(), limit=1, diagnostics=(Diagnostic(replace(obs.original, job="job2"), "BLOCKED", "intake"),))
         s, state, reason = reserve(full, fixture(), fixture(), "attempt1", "content1")
         self.assertEqual((state, reason), (State.BLOCKED, "SATURATED"))
-        self.assertEqual(s, full)
+        self.assertEqual(s, replace(full, saturated=True))
         bad = replace(fixture().original, job="../private/path")
         self.assertEqual(consider(store(), replace(fixture(), original=bad))[2], "ORIGINAL_INVALID")
         self.assertEqual(consider(store(), replace(fixture(), original=bad))[0].diagnostics, ())
@@ -206,8 +229,90 @@ class PolicyTests(unittest.TestCase):
         s, _, _ = reserve(store(), obs, obs, "attempt1", "content1")
         corrupt = replace(s, claims=(s.claims[0], s.claims[0]))
         self.assertEqual(consider(corrupt, obs)[2], "STORE_UNTRUSTED")
-        self.assertEqual(reconcile(corrupt, "source", "job1", "attempt1", "sender1", 4,
-                                   "message1", "content1", V)[2], "STORE_UNTRUSTED")
+        self.assertEqual(reconcile(corrupt, "source", "job1", receipt(), V)[2], "STORE_UNTRUSTED")
+
+    def test_declared_dependencies_and_producer_fence_survive_restart(self):
+        obs = fixture("additional", (("dep1", "review2", "digest2"),))
+        changed = replace(obs.original, declared=())
+        self.assertEqual(consider(store(), replace(obs, current_binding=changed))[2], "BINDING_CHANGED")
+        for changes in ({"namespace": "other"}, {"producer_epoch": "epoch2"}):
+            changed = replace(obs.original, **changes)
+            altered = replace(obs, original=changed, terminal_binding=changed, current_binding=changed)
+            self.assertEqual(consider(reopened(store()), altered)[2], "FENCE_DOMAIN_MISMATCH")
+        self.assertEqual(consider(reopened(store()), obs)[1], State.VERIFIED_UNSENT)
+
+    def test_distinct_jobs_compete_for_same_recipient_in_both_orders(self):
+        first = fixture()
+        b = replace(first.original, job="job2", worker_session="worker2", request="request2")
+        second = replace(first, original=b, terminal_binding=b, current_binding=b)
+        for one, two in ((first, second), (second, first)):
+            with self.subTest(first=one.original.job):
+                persisted = FakeAtomicStore(store())
+                a = reopened(persisted.value)
+                b = reopened(persisted.value)
+                claim1, _, _ = reserve(a, one, one, "attempt1", "content1")
+                claim2, _, _ = reserve(b, two, two, "attempt2", "content2")
+                self.assertTrue(persisted.commit(a, claim1))
+                self.assertFalse(persisted.commit(b, claim2))
+                current, state, reason = reserve(reopened(persisted.value), two, two,
+                                                 "attempt2", "content2")
+                self.assertEqual((state, reason), (State.BLOCKED, "RECIPIENT_OCCUPIED"))
+                self.assertEqual(len(current.claims), 1)
+                current, state, _ = reconcile(current, "source", one.original.job, receipt(), U)
+                self.assertEqual(state, State.UNCERTAIN)
+                self.assertEqual(reserve(reopened(current), two, two, "attempt2", "content2")[2],
+                                 "RECIPIENT_OCCUPIED")
+
+    def test_native_receipt_unique_and_replay_conflict_persists(self):
+        first = fixture()
+        b = replace(first.original, job="job2", worker_session="worker2", request="request2")
+        second = replace(first, original=b, terminal_binding=b, current_binding=b)
+        s, _, _ = reserve(store(), first, first, "attempt1", "content1")
+        s, state, _ = reconcile(s, "source", "job1", receipt(), V)
+        self.assertEqual(state, State.RECEIPT_VERIFIED)
+        same, state, reason = reconcile(reopened(s), "source", "job1", receipt(), V)
+        self.assertEqual((state, reason), (State.RECEIPT_VERIFIED, "EXISTING_RECEIPT"))
+        self.assertEqual(same, s)
+        conflict, state, reason = reconcile(reopened(s), "source", "job1", receipt(message="other"), V)
+        self.assertEqual((state, reason), (State.BLOCKED, "RECEIPT_CONFLICT"))
+        self.assertEqual(conflict.claims[0].receipt, receipt())
+        self.assertEqual(consider(reopened(conflict), first)[1], State.BLOCKED)
+        self.assertEqual(reconcile(reopened(conflict), "source", "job1", receipt(), V)[1], State.BLOCKED)
+        s, state, _ = reserve(reopened(s), second, second, "attempt2", "content2")
+        self.assertEqual(state, State.ATTEMPT_RESERVED)
+        for r in (receipt(attempt="attempt2", digest="content2"),
+                  receipt(attempt="attempt2", digest="content2", message="other")):
+            blocked, state, reason = reconcile(reopened(s), "source", "job2", r, V)
+            self.assertEqual((state, reason), (State.UNCERTAIN, "RECEIPT_CONFLICT"))
+            self.assertEqual(blocked.claims[0].receipt, receipt())
+            self.assertIsNone(blocked.claims[1].receipt)
+            self.assertEqual(consider(reopened(blocked), second)[1], State.BLOCKED)
+            self.assertEqual(reconcile(reopened(blocked), "source", "job2",
+                                       receipt(attempt="attempt2", digest="content2",
+                                               message="other", sequence=2), V)[1], State.BLOCKED)
+
+    def test_durable_reasons_boundary_and_saturation(self):
+        obs = fixture()
+        for field, expected in (("hold_clear", "HOLD_UNVERIFIED"),
+                                ("dependency_readiness", "DEPENDENCY_UNVERIFIED"),
+                                ("receipt_capability", "RECEIPT_UNAVAILABLE")):
+            boundary = replace(obs, **{field: U})
+            s, state, reason = reserve(store(), obs, boundary, "attempt1", "content1")
+            self.assertEqual((state, reason), (State.BLOCKED, expected))
+            self.assertEqual(reopened(s).diagnostics[0], Diagnostic(obs.original, expected, "intake"))
+        s, _, _ = reserve(store(), obs, obs, "attempt1", "content1")
+        s, _, _ = reconcile(s, "source", "job1", receipt(), U)
+        for _ in range(3):
+            s = reopened(s)
+            self.assertEqual(consider(s, obs)[2], "RECEIPT_PROOF_UNVERIFIED")
+            self.assertEqual((s.claims[0].reason, s.claims[0].last_step), ("RECEIPT_PROOF_UNVERIFIED", "intent"))
+        limited = replace(s, limit=1)
+        other = replace(obs.original, job="job2", worker_session="worker2", request="request2")
+        other_obs = replace(obs, original=other, terminal_binding=other, current_binding=other)
+        saturated, state, reason = reserve(limited, other_obs, other_obs, "attempt2", "content2")
+        self.assertEqual((state, reason), (State.BLOCKED, "SATURATED"))
+        self.assertEqual(saturated.claims, limited.claims)
+        self.assertTrue(reopened(saturated).saturated)
 
 
 if __name__ == "__main__":
