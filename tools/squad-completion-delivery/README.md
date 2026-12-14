@@ -39,4 +39,11 @@ independent persistence. Dependency readiness remains one normalized aggregate
 proof, not separately modeled proof for each graph node. There is no modeled
 conflict-resolution transition; conflicts remain blocked.
 
+Existing-claim reads and receipt reconciliation share the same current
+original/recipient binding check; a historical receipt cannot substitute for
+current authority. First conflict metadata is immutable. One bounded typed
+contradictory receipt and a single overflow flag are reserved in each claim;
+repeated identical evidence is read-only, including after fixture reopen.
+This is not proof that a real failed store commit can persist a safety veto.
+
 Run `python3 -B -m unittest discover -s tools/squad-completion-delivery -p 'test_*.py' -v`.

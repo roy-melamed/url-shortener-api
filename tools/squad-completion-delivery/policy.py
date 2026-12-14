@@ -164,6 +164,7 @@ class Claim:
     last_step: str = "intent"
     conflict_ref: str = ""
     conflict_receipt: Receipt | None = None
+    conflict_overflow: bool = False
 
 
 @dataclass(frozen=True)
@@ -229,6 +230,7 @@ def _store_valid(s):
                     and opaque(c.reason) and opaque(c.last_step)
                     and (c.conflict_ref == "" or opaque(c.conflict_ref))
                     and (c.conflict_receipt is None or _receipt_shape(c.conflict_receipt))
+                    and type(c.conflict_overflow) is bool
                     and ((c.state == State.RECEIPT_VERIFIED and _valid_receipt(c, c.receipt))
                          or (c.state != State.RECEIPT_VERIFIED and c.receipt is None))
                     and (c.binding.namespace, c.binding.producer_epoch) == (s.producer, s.producer_epoch)
@@ -263,19 +265,60 @@ def _diagnose(store, binding, reason, step):
 
 
 def _latch_conflict(store, claim, reason, receipt=None):
-    """Pin contradiction and quarantine any already-committed successor."""
+    """Set first evidence once; one typed witness and one overflow bit are reserved."""
     key = _recipient_key(claim.recipient)
     candidate = receipt if _receipt_shape(receipt) else None
     claims = []
     for entry in store.claims:
         if entry == claim:
-            claims.append(replace(entry, reason="RECEIPT_CONFLICT", conflict_ref=reason,
-                                  conflict_receipt=candidate, last_step="receipt" if entry.receipt else "intent"))
+            updated = entry
+            if entry.reason not in ("RECEIPT_CONFLICT", "RECIPIENT_CONFLICT"):
+                updated = replace(updated, reason="RECEIPT_CONFLICT", conflict_ref=reason,
+                                  last_step="receipt" if entry.receipt else "intent")
+            if candidate is not None and candidate != entry.receipt:
+                if updated.conflict_receipt is None:
+                    updated = replace(updated, conflict_receipt=candidate)
+                elif updated.conflict_receipt != candidate:
+                    updated = replace(updated, conflict_overflow=True)
+            claims.append(updated)
         elif _recipient_key(entry.recipient) == key:
-            claims.append(replace(entry, reason="RECIPIENT_CONFLICT", conflict_ref=reason))
+            if entry.reason in ("RECEIPT_CONFLICT", "RECIPIENT_CONFLICT"):
+                claims.append(entry)
+            else:
+                claims.append(replace(entry, reason="RECIPIENT_CONFLICT", conflict_ref=reason))
         else:
             claims.append(entry)
-    return replace(store, claims=tuple(claims), revision=store.revision + 1)
+    return store if tuple(claims) == store.claims else replace(
+        store, claims=tuple(claims), revision=store.revision + 1)
+
+
+def _binding_identity(r):
+    return r.authority, r.session, r.project, r.role, r.pane, r.generation
+
+
+def _claim_disposition(store, claim, observation):
+    """One current binding and evidence decision shared by both entry points."""
+    if type(observation) is not Observation or not valid_binding(observation.original):
+        return store, "UNATTRIBUTABLE"
+    b = observation.original
+    if (b.namespace, b.job) != (claim.binding.namespace, claim.binding.job):
+        return store, "UNATTRIBUTABLE"
+    if (observation.original_proof != Proof.VERIFIED or observation.terminal_proof != Proof.VERIFIED
+            or not graph_valid(b)):
+        return store, "ORIGINAL_UNVERIFIED"
+    if b != claim.binding:
+        return _latch_conflict(store, claim, "IDENTITY_CONFLICT"), "IDENTITY_CONFLICT"
+    reason = _reason(store, observation)
+    recipient = observation.recipient
+    if type(recipient) is Recipient and _binding_identity(recipient) != _binding_identity(claim.recipient):
+        return _latch_conflict(store, claim, "BINDING_CHANGED"), "BINDING_CHANGED"
+    if (type(recipient) is not Recipient or recipient.ready != Proof.VERIFIED
+            or recipient.fenced != Proof.VERIFIED):
+        return store, "RECIPIENT_UNVERIFIED"
+    if reason not in ("VERIFIED_UNSENT", "ALREADY_HANDLED"):
+        ref = "LEDGER_CONFLICT" if reason == "RECEIPT_CONFLICT" else reason
+        return _latch_conflict(store, claim, ref), "RECEIPT_CONFLICT"
+    return store, "CURRENT_VERIFIED"
 
 
 def _reason(store, obs):
@@ -343,19 +386,15 @@ def consider(store, observation):
                   (c.binding.namespace, c.binding.worker_session, c.binding.request) ==
                   (binding.namespace, binding.worker_session, binding.request)
                   and c.binding.job != binding.job]
-    if other_turn or (existing and existing[0].binding != binding):
-        affected = existing[0] if existing else other_turn[0]
-        return _latch_conflict(store, affected, "IDENTITY_CONFLICT"), State.BLOCKED, "IDENTITY_CONFLICT"
+    if other_turn and not existing:
+        return _latch_conflict(store, other_turn[0], "IDENTITY_CONFLICT"), State.BLOCKED, "IDENTITY_CONFLICT"
     if existing:
         claim = existing[0]
+        store, current = _claim_disposition(store, claim, observation)
+        if current != "CURRENT_VERIFIED":
+            return store, State.BLOCKED, current
         if claim.reason in ("RECEIPT_CONFLICT", "RECIPIENT_CONFLICT"):
             return store, State.BLOCKED, claim.reason
-        if reason == "RECEIPT_CONFLICT":
-            updated = _latch_conflict(store, claim, "LEDGER_CONFLICT")
-            return updated, State.BLOCKED, "RECEIPT_CONFLICT"
-        if reason not in ("VERIFIED_UNSENT", "ALREADY_HANDLED"):
-            updated = _latch_conflict(store, claim, reason)
-            return updated, State.BLOCKED, "RECEIPT_CONFLICT"
         return store, claim.state, claim.reason
     if reason == "ALREADY_HANDLED":
         return store, State.ALREADY_HANDLED, reason
@@ -406,17 +445,20 @@ def reconcile(store, namespace, job, receipt, proof, observation):
     if len(matches) != 1:
         return store, State.BLOCKED, "CLAIM_MISSING"
     claim = matches[0]
+    store, current = _claim_disposition(store, claim, observation)
+    if current != "CURRENT_VERIFIED":
+        return store, State.BLOCKED, current
+    claim = next(c for c in store.claims if (c.binding.namespace, c.binding.job) == (namespace, job))
     if claim.reason in ("RECEIPT_CONFLICT", "RECIPIENT_CONFLICT"):
+        if (proof == Proof.VERIFIED and _valid_receipt(claim, receipt)
+                and receipt != claim.receipt):
+            store = _latch_conflict(store, claim, "RECEIPT_MISMATCH", receipt)
         return store, State.BLOCKED, claim.reason
-    reason = _reason(store, observation)
-    if (reason not in ("VERIFIED_UNSENT", "ALREADY_HANDLED")
-            or observation.original != claim.binding or observation.recipient != claim.recipient):
-        conflict = reason if reason not in ("VERIFIED_UNSENT", "ALREADY_HANDLED") else "BINDING_CHANGED"
-        return _latch_conflict(store, claim, conflict), State.BLOCKED, "RECEIPT_CONFLICT"
     if claim.state == State.RECEIPT_VERIFIED:
         if proof == Proof.VERIFIED and receipt == claim.receipt:
             return store, claim.state, "EXISTING_RECEIPT"
-        return _latch_conflict(store, claim, "RECEIPT_MISMATCH", receipt), State.BLOCKED, "RECEIPT_CONFLICT"
+        candidate = receipt if proof == Proof.VERIFIED and _valid_receipt(claim, receipt) else None
+        return _latch_conflict(store, claim, "RECEIPT_MISMATCH", candidate), State.BLOCKED, "RECEIPT_CONFLICT"
     if claim.state not in (State.ATTEMPT_RESERVED, State.UNCERTAIN):
         return store, State.BLOCKED, "CLAIM_INVALID"
     if proof != Proof.VERIFIED:

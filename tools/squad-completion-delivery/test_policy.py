@@ -67,7 +67,8 @@ def reopened(snapshot):
                             item["attempt"], item["content_digest"],
                             Receipt(**receipt_data) if receipt_data is not None else None,
                             item["reason"], item["last_step"], item["conflict_ref"],
-                            Receipt(**item["conflict_receipt"]) if item["conflict_receipt"] else None))
+                            Receipt(**item["conflict_receipt"]) if item["conflict_receipt"] else None,
+                            item["conflict_overflow"]))
     diagnostics = tuple(Diagnostic(binding_from(d["binding"]), d["reason"], d["last_step"])
                         for d in raw["diagnostics"])
     return Store(raw["fence"], Proof(raw["trusted"]), raw["producer"], raw["producer_epoch"],
@@ -431,7 +432,7 @@ class PolicyTests(unittest.TestCase):
         s, status, reason = reconcile(s, "source", "job1", receipt(), V,
                                       observation=replace(a, ledgers_agree=D))
         self.assertEqual((status, reason), (State.BLOCKED, "RECEIPT_CONFLICT"))
-        self.assertEqual((s.claims[0].receipt, s.claims[0].conflict_ref), (receipt(), "RECEIPT_CONFLICT"))
+        self.assertEqual((s.claims[0].receipt, s.claims[0].conflict_ref), (receipt(), "LEDGER_CONFLICT"))
         self.assertEqual(reconcile(reopened(s), "source", "job1", receipt(), V)[1], State.BLOCKED)
 
     def test_prior_conflict_quarantines_verified_successor(self):
@@ -495,6 +496,115 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((status, reason), (State.BLOCKED, "SATURATED"))
         self.assertEqual(reopened(s).claims[0].receipt, receipt())
         self.assertTrue(s.saturated)
+
+    def test_cross_entry_binding_drift_both_orders_preserves_first_evidence(self):
+        a = fixture()
+        b = replace(a.original, job="job2", worker_session="worker2", request="request2")
+        other = replace(a, original=b, terminal_binding=b, current_binding=b)
+        for drift in (replace(a.recipient, pane="pane2"), replace(a.recipient, generation=5)):
+            for consider_first in (True, False):
+                with self.subTest(drift=drift, consider_first=consider_first):
+                    s, _, _ = reserve(store(), a, a, "attempt1", "content1")
+                    s, _, _ = reconcile(s, "source", "job1", receipt(), V)
+                    persisted = FakeAtomicStore(s)
+                    changed = replace(a, recipient=drift, native="final")
+                    initial = persisted.value
+                    if consider_first:
+                        s, status, reason = consider(initial, changed)
+                    else:
+                        s, status, reason = reconcile(initial, "source", "job1", receipt(), V, changed)
+                    self.assertEqual((status, reason), (State.BLOCKED, "BINDING_CHANGED"))
+                    self.assertTrue(persisted.commit(initial, s))
+                    s = reopened(persisted.value)
+                    self.assertEqual((s.claims[0].receipt, s.claims[0].conflict_ref),
+                                     (receipt(), "BINDING_CHANGED"))
+                    saved = s
+                    if consider_first:
+                        s, status, _ = reconcile(s, "source", "job1", receipt(), V, changed)
+                    else:
+                        s, status, _ = consider(s, changed)
+                    self.assertEqual(status, State.BLOCKED)
+                    self.assertEqual(s, saved)
+                    self.assertEqual(consider(s, a)[1], State.BLOCKED)
+                    self.assertEqual(reconcile(s, "source", "job1", receipt(), V, a)[1], State.BLOCKED)
+                    self.assertEqual(reserve(s, other, other, "attempt2", "content2")[1], State.BLOCKED)
+                    self.assertEqual(len(s.claims), 1)
+
+    def test_conflict_order_witness_and_saturation_are_monotone(self):
+        a = fixture()
+        b = replace(a.original, job="job2", worker_session="worker2", request="request2")
+        other = replace(a, original=b, terminal_binding=b, current_binding=b)
+        different = receipt(message="other", sequence=2)
+        third = receipt(message="third", sequence=3)
+        changed = replace(a.original, revision="different")
+        identity = replace(a, original=changed, terminal_binding=changed, current_binding=changed)
+        for receipt_first in (True, False):
+            for successor in (False, True):
+                with self.subTest(receipt_first=receipt_first, successor=successor):
+                    s, _, _ = reserve(replace(store(), limit=2 if successor else 1),
+                                      a, a, "attempt1", "content1")
+                    s, _, _ = reconcile(s, "source", "job1", receipt(), V)
+                    if successor:
+                        s, status, _ = reserve(s, other, other, "attempt2", "content2")
+                        self.assertEqual(status, State.ATTEMPT_RESERVED)
+                    persisted = FakeAtomicStore(s)
+                    before = persisted.value
+                    if receipt_first:
+                        s, status, _ = reconcile(before, "source", "job1", different, V, a)
+                    else:
+                        s, status, _ = consider(before, identity)
+                    self.assertEqual(status, State.BLOCKED)
+                    self.assertTrue(persisted.commit(before, s))
+                    s = reopened(persisted.value)
+                    first_ref = s.claims[0].conflict_ref
+                    self.assertEqual(first_ref, "RECEIPT_MISMATCH" if receipt_first else "IDENTITY_CONFLICT")
+                    if not receipt_first:
+                        before = s
+                        s, status, _ = reconcile(s, "source", "job1", different, V, a)
+                        self.assertEqual(status, State.BLOCKED)
+                        self.assertEqual(s.revision, before.revision + 1)
+                    self.assertEqual((s.claims[0].receipt, s.claims[0].conflict_receipt),
+                                     (receipt(), different))
+                    self.assertEqual(s.claims[0].conflict_ref, first_ref)
+                    if successor:
+                        self.assertEqual(s.claims[1].reason, "RECIPIENT_CONFLICT")
+                        self.assertEqual(s.claims[1].attempt, "attempt2")
+                    s = reopened(s)
+                    baseline = s
+                    s, _, _ = consider(s, identity)
+                    self.assertEqual(s, baseline)
+                    s, _, _ = reconcile(s, "source", "job1", different, V, a)
+                    self.assertEqual(s, baseline)
+                    s, _, _ = reconcile(s, "source", "job1", receipt(attempt="wrong", message="wrong"), V, a)
+                    self.assertEqual(s, baseline)
+                    s, _, _ = reconcile(s, "source", "job1", third, U, a)
+                    self.assertEqual(s, baseline)
+                    s, _, _ = reconcile(s, "source", "job1", third, V, a)
+                    self.assertEqual(s.claims[0].conflict_receipt, different)
+                    self.assertTrue(s.claims[0].conflict_overflow)
+                    self.assertEqual(s.claims[0].conflict_ref, first_ref)
+                    self.assertEqual(reconcile(reopened(s), "source", "job1", third, V, a)[0], s)
+
+    def test_stale_conflict_commit_rereads_current_before_decision(self):
+        a = fixture()
+        s, _, _ = reserve(store(), a, a, "attempt1", "content1")
+        s, _, _ = reconcile(s, "source", "job1", receipt(), V)
+        persisted = FakeAtomicStore(s)
+        stale = reopened(s)
+        drift = replace(a, recipient=replace(a.recipient, pane="pane2"))
+        proposal, status, _ = consider(stale, drift)
+        self.assertEqual(status, State.BLOCKED)
+        different = receipt(message="other", sequence=2)
+        current, status, _ = reconcile(persisted.value, "source", "job1", different, V, a)
+        self.assertEqual(status, State.BLOCKED)
+        self.assertTrue(persisted.commit(s, current))
+        self.assertFalse(persisted.commit(stale, proposal))
+        current = reopened(persisted.value)
+        reread, status, _ = consider(current, drift)
+        self.assertEqual(status, State.BLOCKED)
+        self.assertEqual(reread, current)
+        self.assertEqual((reread.claims[0].conflict_ref, reread.claims[0].conflict_receipt),
+                         ("RECEIPT_MISMATCH", different))
 
 
 if __name__ == "__main__":
