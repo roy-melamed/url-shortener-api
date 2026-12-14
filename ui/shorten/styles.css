@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  box-sizing: border-box;
+  margin: 0 auto;
+  max-width: 42rem;
+  padding: 1.25rem;
+}
+
+form,
+section {
+  display: grid;
+  gap: 0.7rem;
+}
+
+section[hidden] {
+  display: none;
+}
+
+input,
+button {
+  box-sizing: border-box;
+  font: inherit;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.7rem;
+}
+
+button {
+  cursor: pointer;
+  justify-self: start;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 3px;
+}
+
+#destination-error:not(:empty) {
+  font-weight: 700;
+}
