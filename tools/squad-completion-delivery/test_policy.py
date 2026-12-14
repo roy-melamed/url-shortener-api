@@ -90,6 +90,76 @@ class FakeAtomicStore:
 
 
 class PolicyTests(unittest.TestCase):
+    def test_noncanonical_recipient_never_inherits_historical_positive(self):
+        for generation, invalid in ((4, 4.0), (1, True), (0, False)):
+            with self.subTest(generation=generation, invalid=invalid):
+                a = fixture()
+                a = replace(a, recipient=replace(a.recipient, generation=generation))
+                good_receipt = receipt(generation=generation)
+                s, status, _ = reserve(store(), a, a, "attempt1", "content1")
+                self.assertEqual(status, State.ATTEMPT_RESERVED)
+                s, status, _ = reconcile(s, "source", "job1", good_receipt, V, a)
+                self.assertEqual(status, State.RECEIPT_VERIFIED)
+                s = reopened(s)
+                baseline = s
+                malformed = replace(a, recipient=replace(a.recipient, generation=invalid), native="final")
+                after, status, _ = consider(s, malformed)
+                self.assertEqual(status, State.BLOCKED)
+                self.assertEqual(after, baseline)
+                after, status, _ = reconcile(after, "source", "job1", good_receipt, V, malformed)
+                self.assertEqual(status, State.BLOCKED)
+                self.assertEqual(after, baseline)
+                self.assertEqual((len(after.claims), after.claims[0].receipt), (1, good_receipt))
+                self.assertEqual(after.claims[0].conflict_receipt, None)
+                self.assertEqual(reserve(after, malformed, malformed, "attempt2", "content2")[1], State.BLOCKED)
+
+    def test_noncanonical_receipt_not_equal_to_verified_historical_receipt(self):
+        a = fixture()
+        s, _, _ = reserve(store(), a, a, "attempt1", "content1")
+        s, status, _ = reconcile(s, "source", "job1", receipt(), V, a)
+        self.assertEqual(status, State.RECEIPT_VERIFIED)
+        s = reopened(s)
+        for malformed in (replace(receipt(), sequence=1.0), replace(receipt(), sequence=True),
+                          replace(receipt(), generation=4.0), replace(receipt(), sequence="1")):
+            with self.subTest(malformed=malformed):
+                after, status, reason = reconcile(s, "source", "job1", malformed, V, a)
+                self.assertEqual((status, reason), (State.BLOCKED, "RECEIPT_INVALID"))
+                self.assertEqual(after, s)
+                self.assertEqual((len(after.claims), after.claims[0].receipt), (1, receipt()))
+                self.assertEqual(after.claims[0].conflict_receipt, None)
+        self.assertEqual(reconcile(s, "source", "job1", receipt(), V, a)[1], State.RECEIPT_VERIFIED)
+        one = replace(a, recipient=replace(a.recipient, generation=1))
+        one_receipt = receipt(generation=1)
+        state, _, _ = reserve(store(), one, one, "attempt1", "content1")
+        state, _, _ = reconcile(state, "source", "job1", one_receipt, V, one)
+        state = reopened(state)
+        blocked, status, reason = reconcile(state, "source", "job1",
+                                            replace(one_receipt, generation=True), V, one)
+        self.assertEqual((status, reason), (State.BLOCKED, "RECEIPT_INVALID"))
+        self.assertEqual((blocked, blocked.claims[0].receipt), (state, one_receipt))
+
+    def test_noncanonical_historical_observation_and_proof_withhold(self):
+        a = fixture()
+        for source in ({"native": "final"}, {"legacy": "delivered"}, {"adjudication": "handled"}):
+            for malformed in (replace(a.recipient, generation=4.0),
+                              replace(a.recipient, ready="verified"),
+                              replace(a.recipient, fenced="verified")):
+                obs = replace(a, recipient=malformed, **source)
+                state, status, _ = consider(store(), obs)
+                self.assertEqual(status, State.BLOCKED)
+                self.assertEqual(state.claims, ())
+        s, _, _ = reserve(store(), a, a, "attempt1", "content1")
+        s, _, _ = reconcile(s, "source", "job1", receipt(), V, a)
+        for field in ("original_proof", "terminal_proof", "authorization", "ledgers_agree"):
+            obs = replace(a, **{field: "verified"})
+            before = reopened(s)
+            blocked, status, _ = consider(before, obs)
+            self.assertEqual(status, State.BLOCKED)
+            self.assertEqual(blocked, before)
+        after, status, reason = reconcile(s, "source", "job1", receipt(), "verified", a)
+        self.assertEqual((status, reason), (State.BLOCKED, "RECEIPT_PROOF_INVALID"))
+        self.assertEqual(after, s)
+
     def test_valid_primary_additional_and_late_completion(self):
         for obs in (fixture(), fixture("additional", (("dep1", "rev2", "hash2"),))):
             with self.subTest(route=obs.original.route):

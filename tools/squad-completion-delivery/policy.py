@@ -193,6 +193,14 @@ def _recipient_key(r):
     return r.authority, r.session
 
 
+def _recipient_shape(r):
+    """Require canonical fixture types before Python equality is meaningful."""
+    return (type(r) is Recipient
+            and all(opaque(x) for x in (r.session, r.pane, r.project, r.role, r.authority))
+            and type(r.generation) is int and r.generation >= 0
+            and type(r.ready) is Proof and type(r.fenced) is Proof)
+
+
 def _receipt_shape(r):
     return (type(r) is Receipt and all(opaque(x) for x in (
         r.attempt, r.session, r.pane, r.project, r.message, r.digest, r.authority))
@@ -216,11 +224,9 @@ def _store_valid(s):
             and type(s.limit) is int and 1 <= s.limit <= 256
             and type(s.claims) is tuple and type(s.diagnostics) is tuple
             and len(s.claims) + len(s.diagnostics) <= s.limit
-            and s.trusted == Proof.VERIFIED
+            and type(s.trusted) is Proof and s.trusted == Proof.VERIFIED
             and all(type(c) is Claim and graph_valid(c.binding)
-                    and type(c.recipient) is Recipient
-                    and all(opaque(x) for x in (c.recipient.session, c.recipient.pane,
-                                                c.recipient.project, c.recipient.authority))
+                    and _recipient_shape(c.recipient)
                     and c.recipient.role == "michael" and c.recipient.session == c.binding.sender
                     and c.recipient.authority == s.native_authority
                     and type(c.recipient.generation) is int and c.recipient.generation >= 0
@@ -303,16 +309,21 @@ def _claim_disposition(store, claim, observation):
     b = observation.original
     if (b.namespace, b.job) != (claim.binding.namespace, claim.binding.job):
         return store, "UNATTRIBUTABLE"
-    if (observation.original_proof != Proof.VERIFIED or observation.terminal_proof != Proof.VERIFIED
+    if (type(observation.original_proof) is not Proof or type(observation.terminal_proof) is not Proof
+            or observation.original_proof != Proof.VERIFIED or observation.terminal_proof != Proof.VERIFIED
             or not graph_valid(b)):
         return store, "ORIGINAL_UNVERIFIED"
     if b != claim.binding:
         return _latch_conflict(store, claim, "IDENTITY_CONFLICT"), "IDENTITY_CONFLICT"
     reason = _reason(store, observation)
+    if reason == "PROOF_INVALID":
+        return store, reason
     recipient = observation.recipient
-    if type(recipient) is Recipient and _binding_identity(recipient) != _binding_identity(claim.recipient):
+    if not _recipient_shape(recipient):
+        return store, "RECIPIENT_UNVERIFIED"
+    if _binding_identity(recipient) != _binding_identity(claim.recipient):
         return _latch_conflict(store, claim, "BINDING_CHANGED"), "BINDING_CHANGED"
-    if (type(recipient) is not Recipient or recipient.ready != Proof.VERIFIED
+    if (recipient.ready != Proof.VERIFIED
             or recipient.fenced != Proof.VERIFIED):
         return store, "RECIPIENT_UNVERIFIED"
     if reason not in ("VERIFIED_UNSENT", "ALREADY_HANDLED"):
@@ -326,6 +337,12 @@ def _reason(store, obs):
         return "STORE_UNTRUSTED"
     if type(obs) is not Observation or not valid_binding(obs.original):
         return "ORIGINAL_INVALID"
+    proofs = (obs.original_proof, obs.terminal_proof, obs.authorization, obs.dependency_readiness,
+              obs.hold_clear, obs.not_parked_or_refused, obs.operation_allowed,
+              obs.history_complete_unsent, obs.exclusive_owner, obs.receipt_capability,
+              obs.ledgers_agree)
+    if any(type(proof) is not Proof for proof in proofs):
+        return "PROOF_INVALID"
     b = obs.original
     if not graph_valid(b):
         return "ORIGINAL_GRAPH_INVALID"
@@ -352,6 +369,12 @@ def _reason(store, obs):
             return name
     if obs.ledgers_agree != Proof.VERIFIED:
         return "RECEIPT_CONFLICT"
+    r = obs.recipient
+    if (not _recipient_shape(r) or r.role != "michael" or r.session != b.sender
+            or r.authority != store.native_authority or r.fenced != Proof.VERIFIED):
+        return "RECIPIENT_UNVERIFIED"
+    if r.ready != Proof.VERIFIED:
+        return "RECIPIENT_NOT_READY"
     if obs.adjudication == "handled" or obs.native == "final" or obs.legacy == "delivered":
         return "ALREADY_HANDLED"
     if (obs.adjudication != "none" or obs.native != "pending"
@@ -362,15 +385,6 @@ def _reason(store, obs):
         return "OWNER_UNVERIFIED"
     if obs.receipt_capability != Proof.VERIFIED:
         return "RECEIPT_UNAVAILABLE"
-    r = obs.recipient
-    if (type(r) is not Recipient or not all(opaque(x) for x in (r.session, r.pane, r.project, r.authority))
-            or r.role != "michael" or r.session != b.sender
-            or r.authority != store.native_authority
-            or type(r.generation) is not int or r.generation < 0
-            or r.fenced != Proof.VERIFIED):
-        return "RECIPIENT_UNVERIFIED"
-    if r.ready != Proof.VERIFIED:
-        return "RECIPIENT_NOT_READY"
     return "VERIFIED_UNSENT"
 
 
@@ -449,13 +463,17 @@ def reconcile(store, namespace, job, receipt, proof, observation):
     if current != "CURRENT_VERIFIED":
         return store, State.BLOCKED, current
     claim = next(c for c in store.claims if (c.binding.namespace, c.binding.job) == (namespace, job))
+    if type(proof) is not Proof:
+        return store, State.BLOCKED, "RECEIPT_PROOF_INVALID"
+    if claim.state == State.RECEIPT_VERIFIED and not _receipt_shape(receipt):
+        return store, State.BLOCKED, "RECEIPT_INVALID"
     if claim.reason in ("RECEIPT_CONFLICT", "RECIPIENT_CONFLICT"):
         if (proof == Proof.VERIFIED and _valid_receipt(claim, receipt)
                 and receipt != claim.receipt):
             store = _latch_conflict(store, claim, "RECEIPT_MISMATCH", receipt)
         return store, State.BLOCKED, claim.reason
     if claim.state == State.RECEIPT_VERIFIED:
-        if proof == Proof.VERIFIED and receipt == claim.receipt:
+        if proof == Proof.VERIFIED and _valid_receipt(claim, receipt) and receipt == claim.receipt:
             return store, claim.state, "EXISTING_RECEIPT"
         candidate = receipt if proof == Proof.VERIFIED and _valid_receipt(claim, receipt) else None
         return _latch_conflict(store, claim, "RECEIPT_MISMATCH", candidate), State.BLOCKED, "RECEIPT_CONFLICT"
