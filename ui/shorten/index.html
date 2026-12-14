@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Shorten a link</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./shorten.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Shorten a link</h1>
+      <p>Enter a destination to create a short link when the service is available.</p>
+      <form id="shorten-form" novalidate aria-busy="false">
+        <label for="destination">Destination URL</label>
+        <textarea
+          id="destination"
+          name="destinationUrl"
+          inputmode="url"
+          autocomplete="off"
+          rows="2"
+          required
+          aria-describedby="destination-help destination-error"
+        ></textarea>
+        <p id="destination-help">Enter a complete HTTP or HTTPS URL.</p>
+        <p id="destination-error" role="alert"></p>
+        <button id="shorten" type="submit" disabled>Shorten</button>
+      </form>
+      <p id="status" role="status" aria-live="polite">Shortening is unavailable.</p>
+      <section id="result-section" hidden aria-labelledby="result-label">
+        <label id="result-label" for="result">Short link</label>
+        <input id="result" type="text" readonly />
+        <button id="copy" type="button" disabled>Copy</button>
+        <p>The short link can also be selected and copied manually.</p>
+      </section>
+    </main>
+  </body>
+</html>
