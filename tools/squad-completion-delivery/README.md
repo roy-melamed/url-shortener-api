@@ -29,4 +29,14 @@ evidence pinned rather than retried. Reasons and last verified steps are bounded
 in the claim or diagnostic and a saturated fixture withholds new reservations.
 None of these supplied facts proves real producer or receipt authority.
 
+The synthetic binding includes a bounded adjacency witness. Its reachable
+nodes must exactly match the bound closure, with explicit leaf entries. A
+native authority/session slot remains occupied despite pane or generation
+changes. A receipt or cross-ledger contradiction preserves the original receipt
+and quarantines that slot and its already committed claims. The fake CAS uses
+the store revision; this does not provide trusted rollback detection or
+independent persistence. Dependency readiness remains one normalized aggregate
+proof, not separately modeled proof for each graph node. There is no modeled
+conflict-resolution transition; conflicts remain blocked.
+
 Run `python3 -B -m unittest discover -s tools/squad-completion-delivery -p 'test_*.py' -v`.

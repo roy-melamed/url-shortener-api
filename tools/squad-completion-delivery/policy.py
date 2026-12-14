@@ -48,6 +48,8 @@ class Binding:
     sequence: int
     producer_epoch: str
     declared: tuple[str, ...]
+    registered: tuple[str, ...]
+    graph: tuple[tuple[str, tuple[str, ...]], ...]
 
 
 def valid_binding(binding):
@@ -64,7 +66,42 @@ def valid_binding(binding):
             and tuple(sorted(deps)) == deps and len({d[0] for d in deps}) == len(deps)
             and type(binding.declared) is tuple and len(binding.declared) <= 16
             and all(opaque(x) for x in binding.declared)
-            and tuple(sorted(set(binding.declared))) == binding.declared)
+            and tuple(sorted(set(binding.declared))) == binding.declared
+            and type(binding.registered) is tuple and len(binding.registered) <= 16
+            and all(opaque(x) for x in binding.registered)
+            and tuple(sorted(set(binding.registered))) == binding.registered
+            and type(binding.graph) is tuple and len(binding.graph) <= 16
+            and all(type(row) is tuple and len(row) == 2 and opaque(row[0])
+                    and type(row[1]) is tuple and len(row[1]) <= 16
+                    and all(opaque(x) for x in row[1])
+                    and tuple(sorted(set(row[1]))) == row[1] for row in binding.graph)
+            and tuple(sorted(binding.graph)) == binding.graph
+            and len({row[0] for row in binding.graph}) == len(binding.graph))
+
+
+def graph_valid(binding):
+    """Check complete, finite, rooted synthetic DAG and exact bound closure."""
+    if not valid_binding(binding):
+        return False
+    nodes = {row[0] for row in binding.dependencies}
+    graph = dict(binding.graph)
+    if set(graph) != nodes or binding.work in nodes:
+        return False
+    visiting, visited = set(), set()
+
+    def walk(node):
+        if node in visiting or node not in graph:
+            return False
+        if node in visited:
+            return True
+        visiting.add(node)
+        if not all(walk(child) for child in graph[node]):
+            return False
+        visiting.remove(node)
+        visited.add(node)
+        return True
+
+    return all(walk(root) for root in (*binding.declared, *binding.registered)) and visited == nodes
 
 
 @dataclass(frozen=True)
@@ -76,6 +113,7 @@ class Recipient:
     generation: int
     ready: Proof
     fenced: Proof
+    authority: str = "native"
 
 
 @dataclass(frozen=True)
@@ -111,6 +149,7 @@ class Receipt:
     message: str
     sequence: int
     digest: str
+    authority: str = "native"
 
 
 @dataclass(frozen=True)
@@ -123,6 +162,8 @@ class Claim:
     receipt: Receipt | None = None
     reason: str = "AWAITING_RECEIPT"
     last_step: str = "intent"
+    conflict_ref: str = ""
+    conflict_receipt: Receipt | None = None
 
 
 @dataclass(frozen=True)
@@ -143,40 +184,51 @@ class Store:
     watermark: int = 0
     limit: int = 32
     saturated: bool = False
+    revision: int = 0
+    native_authority: str = "native"
 
 
 def _recipient_key(r):
-    return r.session, r.pane, r.project, r.role, r.generation
+    return r.authority, r.session
+
+
+def _receipt_shape(r):
+    return (type(r) is Receipt and all(opaque(x) for x in (
+        r.attempt, r.session, r.pane, r.project, r.message, r.digest, r.authority))
+        and type(r.generation) is int and r.generation >= 0
+        and type(r.sequence) is int and r.sequence >= 0)
 
 
 def _valid_receipt(c, r):
-    return (type(r) is Receipt and all(opaque(x) for x in (
-        r.attempt, r.session, r.pane, r.project, r.message, r.digest))
-        and type(r.generation) is int and r.generation >= 0
-        and type(r.sequence) is int and r.sequence >= 0
-        and (r.attempt, r.session, r.pane, r.project, r.generation, r.digest) ==
+    return (_receipt_shape(r)
+        and (r.attempt, r.session, r.pane, r.project, r.generation, r.digest, r.authority) ==
         (c.attempt, c.recipient.session, c.recipient.pane, c.recipient.project,
-         c.recipient.generation, c.content_digest))
+         c.recipient.generation, c.content_digest, c.recipient.authority))
 
 
 def _store_valid(s):
     return (type(s) is Store and type(s.fence) is int and s.fence >= 0
-            and opaque(s.producer) and opaque(s.producer_epoch) and type(s.saturated) is bool
+            and opaque(s.producer) and opaque(s.producer_epoch) and opaque(s.native_authority)
+            and type(s.saturated) is bool
+            and type(s.revision) is int and s.revision >= 0
             and type(s.watermark) is int and s.watermark >= 0
             and type(s.limit) is int and 1 <= s.limit <= 256
             and type(s.claims) is tuple and type(s.diagnostics) is tuple
             and len(s.claims) + len(s.diagnostics) <= s.limit
             and s.trusted == Proof.VERIFIED
-            and all(type(c) is Claim and valid_binding(c.binding)
+            and all(type(c) is Claim and graph_valid(c.binding)
                     and type(c.recipient) is Recipient
                     and all(opaque(x) for x in (c.recipient.session, c.recipient.pane,
-                                                c.recipient.project))
+                                                c.recipient.project, c.recipient.authority))
                     and c.recipient.role == "michael" and c.recipient.session == c.binding.sender
+                    and c.recipient.authority == s.native_authority
                     and type(c.recipient.generation) is int and c.recipient.generation >= 0
                     and c.recipient.ready == Proof.VERIFIED and c.recipient.fenced == Proof.VERIFIED
                     and c.state in (State.ATTEMPT_RESERVED, State.UNCERTAIN, State.RECEIPT_VERIFIED)
                     and type(c.state) is State and opaque(c.attempt) and opaque(c.content_digest)
                     and opaque(c.reason) and opaque(c.last_step)
+                    and (c.conflict_ref == "" or opaque(c.conflict_ref))
+                    and (c.conflict_receipt is None or _receipt_shape(c.conflict_receipt))
                     and ((c.state == State.RECEIPT_VERIFIED and _valid_receipt(c, c.receipt))
                          or (c.state != State.RECEIPT_VERIFIED and c.receipt is None))
                     and (c.binding.namespace, c.binding.producer_epoch) == (s.producer, s.producer_epoch)
@@ -191,21 +243,39 @@ def _store_valid(s):
             and len([c for c in s.claims if c.state != State.RECEIPT_VERIFIED])
             == len({_recipient_key(c.recipient) for c in s.claims if c.state != State.RECEIPT_VERIFIED})
             and len([c for c in s.claims if c.receipt is not None])
-            == len({(c.receipt.session, c.receipt.message) for c in s.claims if c.receipt is not None})
+            == len({(c.receipt.authority, c.receipt.session, c.receipt.message) for c in s.claims if c.receipt is not None})
             and len([c for c in s.claims if c.receipt is not None])
-            == len({(c.receipt.session, c.receipt.sequence) for c in s.claims if c.receipt is not None}))
+            == len({(c.receipt.authority, c.receipt.session, c.receipt.sequence) for c in s.claims if c.receipt is not None}))
 
 
 def _diagnose(store, binding, reason, step):
     if not _store_valid(store) or not valid_binding(binding):
         return store
     row = Diagnostic(binding, reason, step)
+    if row in store.diagnostics:
+        return store
     # One bounded current diagnostic per job; never evict an existing claim.
     remaining = tuple(d for d in store.diagnostics if
                       (d.binding.namespace, d.binding.job) != (binding.namespace, binding.job))
     if len(store.claims) + len(remaining) + 1 > store.limit:
-        return replace(store, saturated=True)
-    return replace(store, diagnostics=(*remaining, row))
+        return store if store.saturated else replace(store, saturated=True, revision=store.revision + 1)
+    return replace(store, diagnostics=(*remaining, row), revision=store.revision + 1)
+
+
+def _latch_conflict(store, claim, reason, receipt=None):
+    """Pin contradiction and quarantine any already-committed successor."""
+    key = _recipient_key(claim.recipient)
+    candidate = receipt if _receipt_shape(receipt) else None
+    claims = []
+    for entry in store.claims:
+        if entry == claim:
+            claims.append(replace(entry, reason="RECEIPT_CONFLICT", conflict_ref=reason,
+                                  conflict_receipt=candidate, last_step="receipt" if entry.receipt else "intent"))
+        elif _recipient_key(entry.recipient) == key:
+            claims.append(replace(entry, reason="RECIPIENT_CONFLICT", conflict_ref=reason))
+        else:
+            claims.append(entry)
+    return replace(store, claims=tuple(claims), revision=store.revision + 1)
 
 
 def _reason(store, obs):
@@ -214,6 +284,12 @@ def _reason(store, obs):
     if type(obs) is not Observation or not valid_binding(obs.original):
         return "ORIGINAL_INVALID"
     b = obs.original
+    if not graph_valid(b):
+        return "ORIGINAL_GRAPH_INVALID"
+    if not graph_valid(obs.terminal_binding):
+        return "TERMINAL_GRAPH_INVALID"
+    if not graph_valid(obs.current_binding):
+        return "CURRENT_GRAPH_INVALID"
     if (b.namespace, b.producer_epoch) != (store.producer, store.producer_epoch):
         return "FENCE_DOMAIN_MISMATCH"
     if b.sequence <= store.fence:
@@ -244,8 +320,9 @@ def _reason(store, obs):
     if obs.receipt_capability != Proof.VERIFIED:
         return "RECEIPT_UNAVAILABLE"
     r = obs.recipient
-    if (type(r) is not Recipient or not all(opaque(x) for x in (r.session, r.pane, r.project))
+    if (type(r) is not Recipient or not all(opaque(x) for x in (r.session, r.pane, r.project, r.authority))
             or r.role != "michael" or r.session != b.sender
+            or r.authority != store.native_authority
             or type(r.generation) is not int or r.generation < 0
             or r.fenced != Proof.VERIFIED):
         return "RECIPIENT_UNVERIFIED"
@@ -267,12 +344,18 @@ def consider(store, observation):
                   (binding.namespace, binding.worker_session, binding.request)
                   and c.binding.job != binding.job]
     if other_turn or (existing and existing[0].binding != binding):
-        updated = _diagnose(store, binding, "IDENTITY_CONFLICT", "identity")
-        return updated, State.BLOCKED, "SATURATED" if updated.saturated else "IDENTITY_CONFLICT"
+        affected = existing[0] if existing else other_turn[0]
+        return _latch_conflict(store, affected, "IDENTITY_CONFLICT"), State.BLOCKED, "IDENTITY_CONFLICT"
     if existing:
         claim = existing[0]
-        if claim.reason == "RECEIPT_CONFLICT":
+        if claim.reason in ("RECEIPT_CONFLICT", "RECIPIENT_CONFLICT"):
             return store, State.BLOCKED, claim.reason
+        if reason == "RECEIPT_CONFLICT":
+            updated = _latch_conflict(store, claim, "LEDGER_CONFLICT")
+            return updated, State.BLOCKED, "RECEIPT_CONFLICT"
+        if reason not in ("VERIFIED_UNSENT", "ALREADY_HANDLED"):
+            updated = _latch_conflict(store, claim, reason)
+            return updated, State.BLOCKED, "RECEIPT_CONFLICT"
         return store, claim.state, claim.reason
     if reason == "ALREADY_HANDLED":
         return store, State.ALREADY_HANDLED, reason
@@ -297,7 +380,8 @@ def reserve(store, observation, boundary, attempt, content_digest):
         updated = _diagnose(store, observation.original, "BOUNDARY_CHANGED", "intake")
         return updated, State.BLOCKED, "SATURATED" if updated.saturated else "BOUNDARY_CHANGED"
     if any(_recipient_key(c.recipient) == _recipient_key(boundary.recipient)
-           and c.state != State.RECEIPT_VERIFIED for c in store.claims):
+           and (c.state != State.RECEIPT_VERIFIED or
+                c.reason in ("RECEIPT_CONFLICT", "RECIPIENT_CONFLICT")) for c in store.claims):
         updated = _diagnose(store, observation.original, "RECIPIENT_OCCUPIED", "intake")
         return updated, State.BLOCKED, "SATURATED" if updated.saturated else "RECIPIENT_OCCUPIED"
     if not opaque(attempt) or not opaque(content_digest) or any(c.attempt == attempt for c in store.claims):
@@ -307,27 +391,32 @@ def reserve(store, observation, boundary, attempt, content_digest):
                         (d.binding.namespace, d.binding.job) !=
                         (observation.original.namespace, observation.original.job))
     if len(store.claims) + len(diagnostics) + 1 > store.limit:
-        return replace(store, saturated=True), State.BLOCKED, "SATURATED"
+        return replace(store, saturated=True, revision=store.revision + 1), State.BLOCKED, "SATURATED"
     claim = Claim(observation.original, observation.recipient, State.ATTEMPT_RESERVED,
                   attempt, content_digest)
-    return replace(store, claims=(*store.claims, claim), diagnostics=diagnostics), claim.state, "RESERVED"
+    return replace(store, claims=(*store.claims, claim), diagnostics=diagnostics,
+                   revision=store.revision + 1), claim.state, "RESERVED"
 
 
-def reconcile(store, namespace, job, receipt, proof):
-    """Model receipt reconciliation; missing or mismatched proof never reopens a claim."""
+def reconcile(store, namespace, job, receipt, proof, observation):
+    """Reconcile only with coherent current synthetic evidence for this attempt."""
     if not _store_valid(store):
         return store, State.BLOCKED, "STORE_UNTRUSTED"
     matches = [c for c in store.claims if (c.binding.namespace, c.binding.job) == (namespace, job)]
     if len(matches) != 1:
         return store, State.BLOCKED, "CLAIM_MISSING"
     claim = matches[0]
-    if claim.reason == "RECEIPT_CONFLICT":
-        return store, State.BLOCKED, "RECEIPT_CONFLICT"
+    if claim.reason in ("RECEIPT_CONFLICT", "RECIPIENT_CONFLICT"):
+        return store, State.BLOCKED, claim.reason
+    reason = _reason(store, observation)
+    if (reason not in ("VERIFIED_UNSENT", "ALREADY_HANDLED")
+            or observation.original != claim.binding or observation.recipient != claim.recipient):
+        conflict = reason if reason not in ("VERIFIED_UNSENT", "ALREADY_HANDLED") else "BINDING_CHANGED"
+        return _latch_conflict(store, claim, conflict), State.BLOCKED, "RECEIPT_CONFLICT"
     if claim.state == State.RECEIPT_VERIFIED:
         if proof == Proof.VERIFIED and receipt == claim.receipt:
             return store, claim.state, "EXISTING_RECEIPT"
-        updated = replace(claim, reason="RECEIPT_CONFLICT", last_step="receipt")
-        return replace(store, claims=tuple(updated if c == claim else c for c in store.claims)), State.BLOCKED, "RECEIPT_CONFLICT"
+        return _latch_conflict(store, claim, "RECEIPT_MISMATCH", receipt), State.BLOCKED, "RECEIPT_CONFLICT"
     if claim.state not in (State.ATTEMPT_RESERVED, State.UNCERTAIN):
         return store, State.BLOCKED, "CLAIM_INVALID"
     if proof != Proof.VERIFIED:
@@ -336,8 +425,9 @@ def reconcile(store, namespace, job, receipt, proof):
         failure = "RECEIPT_INVALID"
     elif receipt.attempt != claim.attempt:
         failure = "RECEIPT_ATTEMPT_MISMATCH"
-    elif (receipt.session, receipt.pane, receipt.project, receipt.generation) != (
-        claim.recipient.session, claim.recipient.pane, claim.recipient.project, claim.recipient.generation
+    elif (receipt.session, receipt.pane, receipt.project, receipt.generation, receipt.authority) != (
+        claim.recipient.session, claim.recipient.pane, claim.recipient.project, claim.recipient.generation,
+        claim.recipient.authority
     ):
         failure = "RECEIPT_RECIPIENT_MISMATCH"
     elif receipt.digest != claim.content_digest:
@@ -347,14 +437,16 @@ def reconcile(store, namespace, job, receipt, proof):
     else:
         failure = ""
     valid = failure == ""
-    collision = valid and any(c.receipt is not None and
-        (c.receipt.session == receipt.session and
-         (c.receipt.message == receipt.message or c.receipt.sequence == receipt.sequence))
-        for c in store.claims if c != claim)
-    reason = "RECEIPT_CONFLICT" if collision else ("RECEIPT_VERIFIED" if valid else failure)
-    valid = valid and not collision
+    collisions = [c for c in store.claims if c != claim and c.receipt is not None and valid
+                  and (c.receipt.authority, c.receipt.session) == (receipt.authority, receipt.session)
+                  and (c.receipt.message == receipt.message or c.receipt.sequence == receipt.sequence)]
+    if collisions:
+        updated = _latch_conflict(store, collisions[0], "RECEIPT_COLLISION", receipt)
+        return updated, State.BLOCKED, "RECEIPT_CONFLICT"
+    reason = "RECEIPT_VERIFIED" if valid else failure
     updated = replace(claim, state=State.RECEIPT_VERIFIED if valid else State.UNCERTAIN,
                       receipt=receipt if valid else None, reason=reason,
                       last_step="receipt" if valid else "intent")
-    return replace(store, claims=tuple(updated if c == claim else c for c in store.claims)), updated.state, (
+    return replace(store, claims=tuple(updated if c == claim else c for c in store.claims),
+                   revision=store.revision + 1), updated.state, (
         reason)
