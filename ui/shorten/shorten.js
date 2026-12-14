@@ -135,6 +135,18 @@
     }
 
     form.addEventListener('submit', submit);
+    destination.addEventListener('keydown', (event) => {
+      if (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.isComposing
+      ) {
+        return submit(event);
+      }
+    });
     copy.addEventListener('click', copyResult);
     const controller = Object.freeze({ setCreateAdapter });
     mounted.set(root, controller);

@@ -13,16 +13,15 @@
       <p>Enter a destination to create a short link when the service is available.</p>
       <form id="shorten-form" novalidate aria-busy="false">
         <label for="destination">Destination URL</label>
-        <input
+        <textarea
           id="destination"
           name="destinationUrl"
-          type="url"
           inputmode="url"
           autocomplete="off"
-          maxlength="2048"
+          rows="2"
           required
           aria-describedby="destination-help destination-error"
-        />
+        ></textarea>
         <p id="destination-help">Enter a complete HTTP or HTTPS URL.</p>
         <p id="destination-error" role="alert"></p>
         <button id="shorten" type="submit" disabled>Shorten</button>

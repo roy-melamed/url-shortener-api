@@ -2,7 +2,15 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
-type Event = { preventDefault: () => void };
+type Event = {
+  preventDefault: () => void;
+  key?: string;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  isComposing?: boolean;
+};
 type Listener = (event: Event) => unknown;
 type Create = (request: { destinationUrl: string }) => Promise<{
   status: number;
@@ -27,11 +35,11 @@ class Element {
     this.listeners[name] = listener;
   }
 
-  fire(name: string) {
+  fire(name: string, properties: Partial<Event> = {}) {
     const preventDefault = vi.fn();
     const listener = this.listeners[name];
     if (!listener) throw new Error('Missing listener');
-    return { done: Promise.resolve(listener({ preventDefault })), preventDefault };
+    return { done: Promise.resolve(listener({ preventDefault, ...properties })), preventDefault };
   }
 }
 
@@ -227,6 +235,65 @@ describe('existing-backend page: synthetic contract only', () => {
     expect(f.destination.value).toBe(value);
     expect(f.destination.attributes['aria-invalid']).toBe('true');
     expect(f.error.textContent).toBe('Enter a valid HTTP or HTTPS destination URL.');
+  });
+
+  it('uses preserving markup and rejects padded or overlength input without clipping', async () => {
+    const html = readFileSync(new URL('../../ui/shorten/index.html', import.meta.url), 'utf8');
+    const destinationMarkup = html.match(/<(input|textarea)\b([^>]*\bid="destination"[^>]*)>/i);
+    expect(destinationMarkup?.[1]?.toLowerCase()).toBe('textarea');
+    expect(destinationMarkup?.[2]).toMatch(/\binputmode="url"/);
+    expect(destinationMarkup?.[2]).not.toMatch(/\bmaxlength\s*=/i);
+
+    const createLink = vi.fn<Create>().mockResolvedValue({ status: 503 });
+    const f = fixture({ createLink });
+    const valid = 'https://destination.example.invalid/Exact%2fValue';
+    for (const value of [` ${valid} `, `${valid} `, `${valid}\n`, `${valid}${'x'.repeat(2048)}`]) {
+      f.destination.value = value;
+      await f.form.fire('submit').done;
+      expect(f.destination.value).toBe(value);
+      expect(createLink).not.toHaveBeenCalled();
+    }
+    f.destination.value = valid;
+    await f.form.fire('submit').done;
+    expect(createLink).toHaveBeenCalledOnce();
+    expect(createLink.mock.calls[0]?.[0]).toEqual({ destinationUrl: valid });
+  });
+
+  it('accepts 2048 unchanged and rejects 2049 without clipping', async () => {
+    const createLink = vi.fn<Create>().mockResolvedValue({ status: 503 });
+    const f = fixture({ createLink });
+    const prefix = 'https://destination.example.invalid/';
+    const maximum = `${prefix}${'x'.repeat(2048 - prefix.length)}`;
+    f.destination.value = `${maximum}x`;
+    await f.form.fire('submit').done;
+    expect(f.destination.value.length).toBe(2049);
+    expect(createLink).not.toHaveBeenCalled();
+    f.destination.value = maximum;
+    await f.form.fire('submit').done;
+    expect(createLink).toHaveBeenCalledOnce();
+    expect(createLink.mock.calls[0]?.[0]).toEqual({ destinationUrl: maximum });
+  });
+
+  it('uses the same single-flight submit path for Enter and form submission', async () => {
+    let finish!: (response: { status: number }) => void;
+    const createLink = vi.fn<Create>(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const f = fixture({ createLink });
+    f.destination.value = 'https://destination.example.invalid/item';
+    const composing = f.destination.fire('keydown', { key: 'Enter', isComposing: true });
+    await composing.done;
+    expect(composing.preventDefault).not.toHaveBeenCalled();
+    expect(createLink).not.toHaveBeenCalled();
+    const keyboard = f.destination.fire('keydown', { key: 'Enter' });
+    expect(keyboard.preventDefault).toHaveBeenCalledOnce();
+    await f.form.fire('submit').done;
+    expect(createLink).toHaveBeenCalledOnce();
+    finish({ status: 503 });
+    await keyboard.done;
   });
 
   it.each([
