@@ -66,11 +66,20 @@ def _text(value: object) -> bool:
     return type(value) is str and bool(value) and value == value.strip()
 
 
+def _document(value: object) -> bool:
+    """Validate fictional document identity text without resolving any path."""
+    return (_text(value) and all(
+        not (ord(char) < 0x20 or 0x7f <= ord(char) <= 0x9f or 0xd800 <= ord(char) <= 0xdfff)
+        for char in value
+    ))
+
+
 def _identity(value: object) -> bool:
     return (
         type(value) is Identity
+        and _document(value.document)
         and all(_text(part) for part in (
-            value.document, value.review, value.project, value.repository
+            value.review, value.project, value.repository
         ))
         and type(value.digest) is str
         and re.fullmatch(r"[0-9a-f]{64}", value.digest) is not None

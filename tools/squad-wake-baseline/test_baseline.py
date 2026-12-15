@@ -45,6 +45,39 @@ class PolicyTests(unittest.TestCase):
             with self.subTest(altered=altered):
                 self.assertEqual(wake_admission(altered), Decision(False, "approval_unverified"))
 
+    def test_malformed_document_identity_withholds_both_gates(self):
+        malformed = (
+            "/fictional/invalid\x00PRD.md",
+            "fictional\x00document",
+            "fictional/\x01document",
+            "fictional/\ndocument",
+            "fictional/\x7fdocument",
+            "fictional/\x85document",
+            "fictional/\ud800document",
+            "",
+            " fictional/document",
+            None,
+        )
+        for document in malformed:
+            bad = replace(IDENTITY, document=document)
+            for expected, observed in ((bad, bad), (bad, IDENTITY), (IDENTITY, bad)):
+                for label, actor in (("wake", COORDINATOR), ("handoff", WORKER)):
+                    with self.subTest(document=repr(document), pairing=(expected, observed), gate=label):
+                        candidate = replace(facts(actor), expected_identity=expected, observed_identity=observed)
+                        outcome = (wake_admission(candidate) if label == "wake" else
+                                   handoff_admission(candidate, RECEIPT, (RECEIPT,)))
+                        self.assertEqual(outcome, Decision(False, "approval_unverified"))
+
+    def test_valid_fictional_document_names_remain_eligible(self):
+        for document in ("document-example", "/fictional/PRD.md", "fictional/nested file.md",
+                         "fictional/résumé-文档.md"):
+            identity = replace(IDENTITY, document=document)
+            wake = replace(facts(), expected_identity=identity, observed_identity=identity)
+            handoff = replace(facts(WORKER), expected_identity=identity, observed_identity=identity)
+            with self.subTest(document=document):
+                self.assertEqual(wake_admission(wake), Decision(True, "eligible"))
+                self.assertEqual(handoff_admission(handoff, RECEIPT, (RECEIPT,)), Decision(True, "eligible"))
+
     def test_dependency_and_hold_require_complete_clear_inventory(self):
         for altered in (
             replace(facts(), inventory_complete=False),
