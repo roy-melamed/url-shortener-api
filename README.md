@@ -15,10 +15,10 @@ docker compose --profile demo up -d demo
 
 Open [the local demo](http://127.0.0.1:3080/), choose a destination, select **Shorten**, then copy and open the result. The browser follows a temporary redirect to the selected repository. Links expire after five minutes. The demo accepts ten creation attempts per minute across the instance and stores at most 100 active links. Restarting clears its in-memory links and counters.
 
-The two repository links already cited below are the local preset fixtures. The server accepts only their exact HTTPS addresses. The demo needs no account, bearer token, database or private demo service. Start only the named Compose service. Keep it on loopback.
+The two repository links already cited below are the local preset fixtures. The server accepts only their exact HTTPS addresses. The demo needs no account, bearer token, database or private demo service. Start only the named Compose service. Docker publishes it on loopback through a dedicated bridge. The bridge disables communication between containers and IP masquerading. The demo uses local DNS and makes no external requests. Your browser contacts GitHub only when you follow a link.
 
 ```sh
-npm exec --offline -- vitest run tests/integration/app.test.ts -t 'isolated local shortener demo'
+TEST_LOCAL_DEMO=true npm exec --offline -- vitest run tests/integration/app.test.ts -t 'isolated local shortener demo'
 docker compose --profile demo stop demo
 ```
 
