@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import supertest from 'supertest';
@@ -46,6 +47,19 @@ describe('isolated local shortener demo', () => {
     app.inject({ method: 'POST', url: '/demo/links', headers: { host }, payload });
   const get = (app: FastifyInstance, url: string) =>
     app.inject({ method: 'GET', url, headers: { host } });
+
+  it.runIf(process.env.TEST_LOCAL_DEMO === 'true')('publishes the Compose demo on loopback', async () => {
+    const binding = execFileSync(
+      'docker', ['compose', '--profile', 'demo', 'port', 'demo', '3080'],
+      { encoding: 'utf8', timeout: 3000 },
+    ).trim();
+    expect(binding).toBe(host);
+    const page = await fetch(`http://${host}/`, {
+      redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(3000),
+    });
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('data-local-demo="true"');
+  }, 8000);
 
   it('keeps anonymous creation out of the normal app and private routes out of the demo', async () => {
     const { app } = makeApp();

@@ -43,6 +43,7 @@ services:
         await app.listen({ host: '0.0.0.0', port: 3080 });
     ports:
       - '127.0.0.1:3080:3080'
+    dns: [127.0.0.1]
     networks: [demo]
 
   postgres:
@@ -79,7 +80,12 @@ services:
 
 networks:
   demo:
-    internal: true
+    # Internal-only bridges suppress published ports on Docker Engine 29.
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: 'false'
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+      com.docker.network.bridge.host_binding_ipv4: '127.0.0.1'
 
 volumes:
   pgdata:
