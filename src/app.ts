@@ -25,6 +25,8 @@ import Fastify, {
   type FastifyRequest,
   type FastifyReply,
 } from 'fastify';
+import { readFileSync } from 'node:fs';
+import { generateSlug } from './links/create.ts';
 import type { AppConfig } from './platform/config.ts';
 import {
   createLogger,
@@ -315,5 +317,90 @@ export function buildApp({
   if (qr && bearerAuth) registerQrRoutes(app, qr, bearerAuth.authentication, requestLimiter);
   if (redirect) registerRedirectRoutes(app, redirect);
 
+  return app;
+}
+
+// Explicit local entry point only. Neither production runtime calls this factory.
+const demoOrigin = 'http://127.0.0.1:3080';
+const demoPresets = [
+  { label: 'URL Shortener API', destinationUrl: 'https://github.com/roy-melamed/url-shortener-api' },
+  { label: 'AI Squad', destinationUrl: 'https://github.com/roy-melamed/ai-squad' },
+] as const;
+
+export function buildLocalDemo(now: () => number = Date.now): FastifyInstance {
+  const app = Fastify({ bodyLimit: 1024, logger: false, trustProxy: false });
+  const links = new Map<string, { destinationUrl: string; expiresAt: number }>();
+  const attempts: number[] = [];
+  const asset = (name: string) => readFileSync(new URL(`../ui/shorten/${name}`, import.meta.url), 'utf8');
+  const page = asset('index.html').replace('<html lang="en">', '<html lang="en" data-local-demo="true">');
+  const script = asset('shorten.js');
+  const styles = asset('styles.css');
+
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    if (request.headers.host !== '127.0.0.1:3080' ||
+        (request.headers.origin !== undefined && request.headers.origin !== demoOrigin)) {
+      return reply.code(403).send({ error: 'Local demo only.' });
+    }
+  });
+
+  // Charge every request Fastify routes to creation, before parsing the body.
+  async function limitDemoCreation(_request: FastifyRequest, reply: FastifyReply) {
+    const time = now();
+    while (attempts.length && attempts[0]! <= time - 60_000) attempts.shift();
+    if (attempts.length >= 10) {
+      const retry = Math.max(1, Math.ceil((attempts[0]! + 60_000 - time) / 1000));
+      return reply.header('Retry-After', String(retry)).code(429).send({ error: 'Creation limit reached.' });
+    }
+    attempts.push(time);
+  }
+
+  app.get('/', async (_request, reply) => reply.type('text/html').send(page));
+  app.get('/shorten.js', async (_request, reply) => reply.type('text/javascript').send(script));
+  app.get('/styles.css', async (_request, reply) => reply.type('text/css').send(styles));
+  app.get('/demo/presets', async () => demoPresets);
+  app.post('/demo/links', { onRequest: limitDemoCreation }, async (request, reply) => {
+    const body = request.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
+        Object.keys(body).length !== 1 || !Object.hasOwn(body, 'destinationUrl') ||
+        !('destinationUrl' in body)) {
+      return reply.code(400).send({ error: 'Choose a listed destination.' });
+    }
+    const preset = demoPresets.find((item) => item.destinationUrl === body.destinationUrl);
+    if (!preset) return reply.code(400).send({ error: 'Choose a listed destination.' });
+    const time = now();
+    for (const [slug, link] of links) {
+      if (link.expiresAt <= time) links.delete(slug);
+    }
+    if (links.size >= 100) {
+      const earliest = Math.min(...Array.from(links.values(), (link) => link.expiresAt));
+      return reply.header('Retry-After', String(Math.ceil((earliest - time) / 1000)))
+        .code(503).send({ error: 'Demo storage is full.' });
+    }
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const slug = generateSlug();
+      if (links.has(slug)) continue;
+      const expiresAt = time + 300_000;
+      links.set(slug, { destinationUrl: preset.destinationUrl, expiresAt });
+      return reply.code(201).send({
+        shortUrl: `${demoOrigin}/d/${slug}`,
+        expiresAt: new Date(expiresAt).toISOString(),
+      });
+    }
+    return reply.code(503).send({ error: 'Shortening is temporarily unavailable.' });
+  });
+  app.get<{ Params: { slug: string } }>('/d/:slug', async (request, reply) => {
+    const { slug } = request.params;
+    const link = links.get(slug);
+    if (!link) return reply.code(404).type('text/plain').send('Link missing or expired. Create a new demo link.');
+    if (link.expiresAt <= now()) {
+      links.delete(slug);
+      return reply.code(410).type('text/plain').send('This demo link expired. Create a new link.');
+    }
+    return reply.code(302).header('Location', link.destinationUrl).send();
+  });
   return app;
 }

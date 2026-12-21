@@ -100,12 +100,21 @@
           result.value = shortUrl;
           resultSection.hidden = false;
           copy.disabled = false;
-          status.textContent = 'Short link ready.';
+          status.textContent = options.demo
+            ? `Short link ready. Expires at ${new Date(response.body.expiresAt).toLocaleTimeString()}.`
+            : 'Short link ready.';
+        } else if (options.demo && (response.status === 429 || response.status === 503)) {
+          const reason = response.status === 429 ? 'Creation limit reached.' : 'Demo temporarily unavailable.';
+          status.textContent = Number.isSafeInteger(response.retry) && response.retry > 0
+            ? `${reason} Try again in ${response.retry} seconds.`
+            : `${reason} Please try again later.`;
         } else {
           status.textContent = errors.get(response && response.status) || 'Shortening failed.';
         }
       } catch {
-        status.textContent = unknown;
+        status.textContent = options.demo
+          ? 'Demo unavailable. Creation could not be confirmed. Check the local server.'
+          : unknown;
       } finally {
         pending = false;
         button.disabled = !createLink;
@@ -154,6 +163,73 @@
     return controller;
   }
 
+  async function connectDemo(root) {
+    const status = root.getElementById('status');
+    status.textContent = 'Loading demo destinations…';
+    const options = {
+      mode: 'same-origin',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+    };
+    try {
+      const response = await globalThis.fetch('/demo/presets', {
+        ...options,
+        signal: globalThis.AbortSignal.timeout(10000),
+      });
+      if (response.status !== 200) throw new Error();
+      const presets = await response.json();
+      if (!Array.isArray(presets) || !presets.length) throw new Error();
+      const select = root.createElement('select');
+      select.id = 'destination';
+      select.name = 'destinationUrl';
+      select.required = true;
+      select.setAttribute('aria-describedby', 'destination-help destination-error');
+      for (const preset of presets) {
+        if (!validUrl(preset.destinationUrl, true) || !preset.destinationUrl.startsWith('https://') ||
+            typeof preset.label !== 'string') throw new Error();
+        const option = root.createElement('option');
+        option.value = preset.destinationUrl;
+        option.textContent = preset.label;
+        select.append(option);
+      }
+      root.getElementById('destination').replaceWith(select);
+      root.querySelector('main > p').textContent = 'Choose a repository and create a temporary short link.';
+      root.getElementById('destination-help').textContent =
+        'Links expire after five minutes. The local demo allows ten attempts per minute.';
+      mount(root, {
+        demo: true,
+        createLink: async ({ destinationUrl }) => {
+          const result = await globalThis.fetch('/demo/links', {
+            ...options,
+            method: 'POST',
+            // Omit the page URL but retain the same-origin POST Origin header.
+            referrer: '',
+            referrerPolicy: 'strict-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ destinationUrl }),
+            signal: globalThis.AbortSignal.timeout(10000),
+          });
+          const retry = Number(result.headers.get('Retry-After'));
+          if (result.status !== 201) return { status: result.status, retry };
+          const body = await result.json();
+          if (typeof body?.shortUrl !== 'string' ||
+              !/^\/d\/[A-Za-z0-9]{7}$/.test(new globalThis.URL(body.shortUrl).pathname) ||
+              new globalThis.URL(body.shortUrl).origin !== globalThis.location.origin ||
+              typeof body.expiresAt !== 'string' || !Number.isFinite(Date.parse(body.expiresAt))) {
+            throw new Error();
+          }
+          return { status: 201, body };
+        },
+      });
+    } catch {
+      status.textContent = 'Demo unavailable. Check the local server and reload the page.';
+    }
+  }
+
   globalThis.ShortenerPage = Object.freeze({ mount });
-  if (globalThis.document) mount(globalThis.document);
+  if (globalThis.document?.documentElement?.dataset?.localDemo === 'true') {
+    void connectDemo(globalThis.document);
+  } else if (globalThis.document) mount(globalThis.document);
 })();

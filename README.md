@@ -1,5 +1,29 @@
 # URL Shortener API
 
+**Live demo** — Pending separate authorization and verification.
+
+**Recorded fallback** — Pending authorization and verification.
+
+## Try the local demo
+
+Use Node.js 22, npm and Docker Compose on a trusted development machine. Install dependencies for the same architecture and Linux environment as the demo container. The pinned Node image supports ARM64 and AMD64.
+
+```sh
+npm ci
+docker compose --profile demo up -d demo
+```
+
+Open [the local demo](http://127.0.0.1:3080/), choose a destination, select **Shorten**, then copy and open the result. The browser follows a temporary redirect to the selected repository. Links expire after five minutes. The demo accepts ten creation attempts per minute across the instance and stores at most 100 active links. Restarting clears its in-memory links and counters.
+
+The two repository links already cited below are the local preset fixtures. The server accepts only their exact HTTPS addresses. The demo needs no account, bearer token, database or private demo service. Start only the named Compose service. Keep it on loopback.
+
+```sh
+npm exec --offline -- vitest run tests/integration/app.test.ts -t 'isolated local shortener demo'
+docker compose --profile demo stop demo
+```
+
+Before release, independently review the preset ownership and implementation, run CI and freeze the reviewed revision. Verify browser creation, copying, redirect destination, rejected destinations, expiry, throttling and outage messaging. Verify the recorded fallback separately. Post browser evidence and sanitized HTTP statuses and redirect headers on the epic. Public activation and publication of either link remain pending human authorization and verification.
+
 **Built end to end by [AI Squad](https://github.com/roy-melamed/ai-squad), with a human product owner.**
 
 A TypeScript and Fastify API for creating short links, redirecting visitors, managing links and reading aggregate analytics. PostgreSQL stores the links. Owners can also download QR codes.

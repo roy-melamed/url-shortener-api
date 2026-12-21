@@ -16,6 +16,35 @@
 # to by GEO_DB_PATH in `.env` (see data/geo/.gitkeep).
 
 services:
+  demo:
+    profiles: ['demo']
+    image: node:22.16.0-bookworm-slim
+    working_dir: /demo
+    user: node
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./package.json:/demo/package.json:ro
+      - ./node_modules:/demo/node_modules:ro
+      - ./src:/demo/src:ro
+      - ./ui/shorten/index.html:/demo/ui/shorten/index.html:ro
+      - ./ui/shorten/shorten.js:/demo/ui/shorten/shorten.js:ro
+      - ./ui/shorten/styles.css:/demo/ui/shorten/styles.css:ro
+    command:
+      - node
+      - --experimental-strip-types
+      - --input-type=module
+      - --eval
+      - |
+        import { buildLocalDemo } from './src/app.ts';
+        const app = buildLocalDemo();
+        await app.listen({ host: '0.0.0.0', port: 3080 });
+    ports:
+      - '127.0.0.1:3080:3080'
+    networks: [demo]
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -47,6 +76,10 @@ services:
     ports:
       - '1025:1025' # SMTP (matches SMTP_HOST/SMTP_PORT in .env.example)
       - '8025:8025' # Web UI
+
+networks:
+  demo:
+    internal: true
 
 volumes:
   pgdata:
