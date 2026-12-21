@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import supertest from 'supertest';
@@ -46,6 +47,61 @@ describe('isolated local shortener demo', () => {
     app.inject({ method: 'POST', url: '/demo/links', headers: { host }, payload });
   const get = (app: FastifyInstance, url: string) =>
     app.inject({ method: 'GET', url, headers: { host } });
+
+  it.runIf(process.env.TEST_LOCAL_DEMO === 'true')('isolates the Compose app across restart', async () => {
+    const docker = (...args: string[]) =>
+      execFileSync('docker', args, { encoding: 'utf8', timeout: 15_000 }).trim();
+    const compose = (...args: string[]) => docker('compose', '--profile', 'demo', ...args);
+    const publisher = compose('ps', '-q', 'demo');
+    const api = compose('ps', '-q', 'demo-api');
+    const inspect = (id: string, field: string) =>
+      JSON.parse(docker('inspect', '--format', `{{json .${field}}}`, id));
+    const verifyIsolation = () => {
+      expect(inspect(api, 'HostConfig.NetworkMode')).toBe('none');
+      expect(inspect(api, 'NetworkSettings.Ports') ?? {}).toEqual({});
+      const isolation = docker('exec', api, 'node', '-e', `
+        const fs = require('node:fs');
+        const dir = '/run/shortener';
+        console.log(JSON.stringify({
+          interfaces: Object.keys(require('node:os').networkInterfaces()),
+          routes: fs.readFileSync('/proc/net/route', 'utf8').trim().split('\\n').slice(1),
+          tmpfs: fs.statfsSync(dir).type === 0x01021994,
+          socket: fs.statSync(dir + '/api.sock').isSocket(),
+        }));
+      `);
+      expect(JSON.parse(isolation)).toEqual({ interfaces: ['lo'], routes: [], tmpfs: true, socket: true });
+      expect(inspect(publisher, 'NetworkSettings.Ports')).toEqual({
+        '3080/tcp': [{ HostIp: '127.0.0.1', HostPort: '3080' }],
+      });
+      const networks = Object.keys(inspect(publisher, 'NetworkSettings.Networks'));
+      expect(networks).toHaveLength(1);
+      const options = JSON.parse(docker('network', 'inspect', '--format', '{{json .Options}}', networks[0]!));
+      expect(options['com.docker.network.bridge.enable_icc']).toBe('false');
+      expect(options['com.docker.network.bridge.enable_ip_masquerade']).toBe('false');
+      expect(inspect(publisher, 'Mounts')).toEqual([
+        expect.objectContaining({ Type: 'volume', Destination: '/run/shortener', RW: false }),
+      ]);
+      const source = inspect(publisher, 'Config.Cmd').at(-1) as string;
+      expect(source.match(/createConnection\(.*\)/g)).toEqual(["createConnection('/run/shortener/api.sock')"]);
+      for (const id of [api, publisher]) {
+        expect(inspect(id, 'Config.User')).toBe('node');
+        expect(inspect(id, 'HostConfig.ReadonlyRootfs')).toBe(true);
+        expect(inspect(id, 'HostConfig.CapDrop')).toContain('ALL');
+      }
+    };
+    const verifyPage = async () => {
+      const page = await fetch(`http://${host}/`, {
+        redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(3000),
+      });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain('data-local-demo="true"');
+    };
+    verifyIsolation();
+    await verifyPage();
+    docker('restart', '--timeout', '3', api);
+    await vi.waitFor(verifyPage, { timeout: 15_000, interval: 500 });
+    verifyIsolation();
+  }, 45_000);
 
   it('keeps anonymous creation out of the normal app and private routes out of the demo', async () => {
     const { app } = makeApp();

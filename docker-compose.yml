@@ -19,6 +19,42 @@ services:
   demo:
     profiles: ['demo']
     image: node:22.16.0-bookworm-slim
+    user: node
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      demo-api:
+        condition: service_healthy
+    volumes:
+      - type: volume
+        source: demo-socket
+        target: /run/shortener
+        read_only: true
+        volume: { nocopy: true }
+    command:
+      - node
+      - --input-type=module
+      - --eval
+      - |
+        import { createServer, createConnection } from 'node:net';
+        createServer(client => {
+          const api = createConnection('/run/shortener/api.sock');
+          client.on('error', () => api.destroy());
+          api.on('error', () => client.destroy());
+          client.on('close', () => api.destroy());
+          client.pipe(api).pipe(client);
+        }).listen(3080, '0.0.0.0');
+    ports:
+      - '127.0.0.1:3080:3080'
+    dns: [127.0.0.1]
+    networks: [demo]
+
+  demo-api:
+    profiles: ['demo']
+    image: node:22.16.0-bookworm-slim
+    network_mode: none
     working_dir: /demo
     user: node
     read_only: true
@@ -26,6 +62,10 @@ services:
     security_opt:
       - no-new-privileges:true
     volumes:
+      - type: volume
+        source: demo-socket
+        target: /run/shortener
+        volume: { nocopy: true }
       - ./package.json:/demo/package.json:ro
       - ./node_modules:/demo/node_modules:ro
       - ./src:/demo/src:ro
@@ -39,11 +79,16 @@ services:
       - --eval
       - |
         import { buildLocalDemo } from './src/app.ts';
-        const app = buildLocalDemo();
-        await app.listen({ host: '0.0.0.0', port: 3080 });
-    ports:
-      - '127.0.0.1:3080:3080'
-    networks: [demo]
+        import { rmSync } from 'node:fs';
+        const path = '/run/shortener/api.sock';
+        process.umask(0o077);
+        rmSync(path, { force: true });
+        await buildLocalDemo().listen({ path });
+    healthcheck:
+      test: ['CMD', 'node', '-e', "require('node:net').connect('/run/shortener/api.sock').end()"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
 
   postgres:
     image: postgres:16-alpine
@@ -79,7 +124,17 @@ services:
 
 networks:
   demo:
-    internal: true
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: 'false'
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+      com.docker.network.bridge.host_binding_ipv4: '127.0.0.1'
 
 volumes:
+  demo-socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: 'size=1m,uid=1000,gid=1000,mode=0700,noexec,nosuid,nodev'
   pgdata:

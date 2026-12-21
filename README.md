@@ -15,11 +15,13 @@ docker compose --profile demo up -d demo
 
 Open [the local demo](http://127.0.0.1:3080/), choose a destination, select **Shorten**, then copy and open the result. The browser follows a temporary redirect to the selected repository. Links expire after five minutes. The demo accepts ten creation attempts per minute across the instance and stores at most 100 active links. Restarting clears its in-memory links and counters.
 
-The two repository links already cited below are the local preset fixtures. The server accepts only their exact HTTPS addresses. The demo needs no account, bearer token, database or private demo service. Start only the named Compose service. Keep it on loopback.
+The two repository links already cited below are the local preset fixtures. The server accepts only their exact HTTPS addresses. The demo needs no account, bearer token, database or private demo service. Start only the named Compose target. It starts an isolated application with no network adapter beyond loopback and a publisher on `127.0.0.1:3080`. The publisher has no project files and passes traffic only to the application's fixed Unix socket on a private in-memory volume. Your browser visits GitHub when you open a short link.
+
+The optional check below verifies the isolation and restarts only the local demo application. This clears its temporary links.
 
 ```sh
-npm exec --offline -- vitest run tests/integration/app.test.ts -t 'isolated local shortener demo'
-docker compose --profile demo stop demo
+TEST_LOCAL_DEMO=true npm exec --offline -- vitest run tests/integration/app.test.ts -t 'isolated local shortener demo'
+docker compose --profile demo stop demo demo-api
 ```
 
 Before release, independently review the preset ownership and implementation, run CI and freeze the reviewed revision. Verify browser creation, copying, redirect destination, rejected destinations, expiry, throttling and outage messaging. Verify the recorded fallback separately. Post browser evidence and sanitized HTTP statuses and redirect headers on the epic. Public activation and publication of either link remain pending human authorization and verification.
