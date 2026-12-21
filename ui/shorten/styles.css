@@ -27,6 +27,7 @@ section[hidden] {
 
 input,
 textarea,
+select,
 button {
   box-sizing: border-box;
   font: inherit;
