@@ -31,6 +31,12 @@ class Element {
     this.attributes[name] = value;
   }
 
+  href?: string;
+
+  removeAttribute(name: string) {
+    if (name === 'href') delete this.href;
+  }
+
   addEventListener(name: string, listener: Listener) {
     this.listeners[name] = listener;
   }
@@ -54,6 +60,8 @@ class DocumentFixture {
       'result',
       'result-section',
       'copy',
+      'result-link',
+      'destination-help',
     ].map((id) => [id, new Element()]),
   );
 
@@ -68,12 +76,12 @@ type Controller = { setCreateAdapter(adapter: unknown): boolean };
 type Page = {
   mount(
     root: DocumentFixture,
-    options?: { createLink?: Create; copyText?: (value: string) => Promise<void> },
+    options?: { createLink?: Create; copyText?: (value: string) => Promise<void>; demo?: boolean },
   ): Controller;
 };
 
 function fixture(
-  options: { createLink?: Create; copyText?: (value: string) => Promise<void> } = {},
+  options: { createLink?: Create; copyText?: (value: string) => Promise<void>; demo?: boolean } = {},
 ) {
   const doc = new DocumentFixture();
   const fetch = vi.fn();
@@ -204,7 +212,7 @@ describe('existing-backend page: synthetic contract only', () => {
   });
 
   it.each([
-    [400, 'Enter a valid destination URL.'],
+    [400, 'Enter a valid URL.'],
     [403, 'This action is not permitted.'],
     [429, 'Too many requests. Please wait before trying again.'],
     [503, 'Shortening is unavailable. Please try again later.'],
@@ -234,7 +242,40 @@ describe('existing-backend page: synthetic contract only', () => {
     expect(createLink).not.toHaveBeenCalled();
     expect(f.destination.value).toBe(value);
     expect(f.destination.attributes['aria-invalid']).toBe('true');
-    expect(f.error.textContent).toBe('Enter a valid HTTP or HTTPS destination URL.');
+    expect(f.error.textContent).toBe('Enter a valid HTTP or HTTPS URL.');
+  });
+
+  it.each([
+    ['example.com/page', 'https://example.com/page'],
+    [' example.com:8080/a?b=1 \n', 'https://example.com:8080/a?b=1'],
+    ['http://localhost:3000/x', 'http://localhost:3000/x'],
+  ])('sends the demo input %j as %s and links the result', async (input, expected) => {
+    const short = 'http://127.0.0.1:3080/d/Abc1234';
+    const createLink = vi.fn<Create>().mockResolvedValue({ status: 201, body: { shortUrl: short } });
+    const f = fixture({ createLink, demo: true });
+    f.destination.value = input;
+    await f.form.fire('submit').done;
+    expect(createLink.mock.calls[0]?.[0]).toEqual({ destinationUrl: expected });
+    expect(f.doc.getElementById('result-link').href).toBe(short);
+    expect(f.doc.getElementById('result-link').textContent).toBe(short);
+  });
+
+  it.each([
+    ['javascript:alert(1)', 'Only http and https'],
+    ['ftp://example.com/', 'Only http and https'],
+    ['https://user:password@example.com/', 'user name and password'],
+    ['user@example.com', 'user name and password'],
+    ['hello', 'Enter a valid URL'],
+    ['not a url', 'Enter a valid URL'],
+    ['/page', 'Enter a valid URL'],
+    [`example.com/${'x'.repeat(2048)}`, 'longer than 2,048'],
+  ])('explains why the demo refuses %j', async (input, message) => {
+    const createLink = vi.fn<Create>();
+    const f = fixture({ createLink, demo: true });
+    f.destination.value = input;
+    await f.form.fire('submit').done;
+    expect(createLink).not.toHaveBeenCalled();
+    expect(f.error.textContent).toContain(message);
   });
 
   it('uses preserving markup and rejects padded or overlength input without clipping', async () => {
@@ -403,6 +444,10 @@ describe('existing-backend page: synthetic contract only', () => {
     expect(html).toContain('aria-describedby="destination-help destination-error"');
     expect(html).toContain('id="shorten" type="submit" disabled');
     expect(html).toContain('id="result" type="text" readonly');
-    expect(html).not.toContain('<a ');
+    expect(html).toContain('<a id="result-link" target="_blank" rel="noopener noreferrer"></a>');
+    expect(html).not.toContain('href="http');
+    expect(html).not.toContain('<select');
+    expect(html).toContain('>Paste a long URL</label>');
+    expect(html).toContain('placeholder="https://example.com/a/long/address"');
   });
 });

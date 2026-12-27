@@ -50,6 +50,10 @@ button:disabled {
   outline-offset: 3px;
 }
 
+#result-link {
+  overflow-wrap: anywhere;
+}
+
 #destination-error:not(:empty) {
   font-weight: 700;
 }

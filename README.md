@@ -13,9 +13,9 @@ npm ci
 docker compose --profile demo up -d demo
 ```
 
-Open [the local demo](http://127.0.0.1:3080/), choose a destination, select **Shorten**, then copy and open the result. The browser follows a temporary redirect to the selected repository. Links expire after five minutes. The demo accepts ten creation attempts per minute across the instance and stores at most 100 active links. Restarting clears its in-memory links and counters.
+Open [the local demo](http://127.0.0.1:3080/), paste a long URL, select **Shorten**, then copy or open the short link. The browser follows a temporary redirect to exactly that URL. Links work until the demo is restarted. The demo accepts ten creation attempts per minute across the instance and stores at most 100 links; a new one then replaces the oldest. Restarting clears its in-memory links and counters.
 
-The two repository links already cited below are the local preset fixtures. The server accepts only their exact HTTPS addresses. The demo needs no account, bearer token, database or private demo service. Start only the named Compose target. It starts an isolated application with no network adapter beyond loopback and a publisher on `127.0.0.1:3080`. The publisher has no project files and passes traffic only to the application's fixed Unix socket on a private in-memory volume. Your browser visits GitHub when you open a short link.
+The server accepts any HTTP or HTTPS URL of up to 2,048 characters without a user name or password, and never fetches it. The page adds `https://` when the scheme is left out. Anyone who can reach the demo can create a redirect, so keep it on loopback and never expose it to the internet. The demo needs no account, bearer token, database or private demo service. Start only the named Compose target. It starts an isolated application with no network adapter beyond loopback and a publisher on `127.0.0.1:3080`. The publisher has no project files and passes traffic only to the application's fixed Unix socket on a private in-memory volume. Your browser visits the shortened URL when you open a short link.
 
 The optional check below verifies the isolation and restarts only the local demo application. This clears its temporary links.
 
@@ -24,7 +24,7 @@ TEST_LOCAL_DEMO=true npm exec --offline -- vitest run tests/integration/app.test
 docker compose --profile demo stop demo demo-api
 ```
 
-Before release, independently review the preset ownership and implementation, run CI and freeze the reviewed revision. Verify browser creation, copying, redirect destination, rejected destinations, expiry, throttling and outage messaging. Verify the recorded fallback separately. Post browser evidence and sanitized HTTP statuses and redirect headers on the epic. Public activation and publication of either link remain pending human authorization and verification.
+Before release, independently review the implementation, run CI and freeze the reviewed revision. Verify browser creation, copying, redirect destination, rejected URLs, throttling and outage messaging. Verify the recorded fallback separately. Post browser evidence and sanitized HTTP statuses and redirect headers on the epic. Public activation and publication of either link remain pending human authorization and verification.
 
 **Built end to end by [AI Squad](https://github.com/roy-melamed/ai-squad), with a human product owner.**
 

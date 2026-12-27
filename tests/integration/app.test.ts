@@ -118,10 +118,9 @@ describe('isolated local shortener demo', () => {
       expect(page.body).not.toContain('private.js');
       expect((await get(demo, '/shorten.js')).statusCode).toBe(200);
       expect((await get(demo, '/styles.css')).statusCode).toBe(200);
-      expect((await get(demo, '/demo/presets')).json()).toEqual([
-        { label: 'URL Shortener API', destinationUrl: 'https://github.com/roy-melamed/url-shortener-api' },
-        { label: 'AI Squad', destinationUrl },
-      ]);
+      expect((await get(demo, '/demo/presets')).statusCode).toBe(404);
+      expect(page.body).toMatch(/<textarea\b[^>]*id="destination"/);
+      expect(page.body).not.toContain('<select');
     } finally {
       await Promise.all([app.close(), demo.close()]);
     }
@@ -141,8 +140,7 @@ describe('isolated local shortener demo', () => {
         if (existing) return existing;
         const node: Record<string, unknown> = {
           setAttribute() {},
-          append() {},
-          replaceWith(replacement: Record<string, unknown>) { elements.set(id, replacement); },
+          removeAttribute(attribute: string) { delete node[attribute]; },
           addEventListener(name: string, handler: unknown) { node[name] = handler; },
         };
         elements.set(id, node);
@@ -151,8 +149,6 @@ describe('isolated local shortener demo', () => {
       const document = {
         documentElement: { dataset: { localDemo: 'true' } },
         getElementById: element,
-        createElement: element,
-        querySelector: element,
       };
       let post: RequestInit | undefined;
       let outage = false;
@@ -174,8 +170,7 @@ describe('isolated local shortener demo', () => {
       runInNewContext((await get(app, '/shorten.js')).body, {
         document, fetch, location: { origin }, URL, AbortSignal,
       });
-      await new Promise((resolve) => setImmediate(resolve));
-      element('destination').value = destinationUrl;
+      element('destination').value = 'example.com/page';
       const submit = element('shorten-form').submit as (event: { preventDefault(): void }) => Promise<void>;
       await submit({ preventDefault() {} });
       expect(post).toMatchObject({
@@ -183,6 +178,9 @@ describe('isolated local shortener demo', () => {
         referrer: '', referrerPolicy: 'strict-origin',
       });
       expect(element('result').value).toMatch(/^http:\/\/127\.0\.0\.1:3080\/d\/[A-Za-z0-9]{7}$/);
+      expect(element('result-link').href).toBe(element('result').value);
+      const followed = await get(app, new URL(element('result').value as string).pathname);
+      expect(followed.headers.location).toBe('https://example.com/page');
       for (let i = 0; i < 9; i++) expect((await create(app)).statusCode).toBe(201);
       await submit({ preventDefault() {} });
       expect(element('status').textContent).toContain('Creation limit reached. Try again in 60 seconds.');
@@ -197,45 +195,49 @@ describe('isolated local shortener demo', () => {
     }
   });
 
-  it('creates a real local redirect and expires it at five minutes', async () => {
-    let time = Date.UTC(2026, 0, 1);
+  it('redirects to exactly the shortened URL, without expiry', async () => {
+    let time = 0;
     const app = buildLocalDemo(() => time);
+    const prefix = 'https://example.com/';
     try {
-      const response = await create(app);
-      expect(response.statusCode).toBe(201);
-      expect(response.headers['cache-control']).toBe('no-store');
-      const body = response.json<{ shortUrl: string; expiresAt: string }>();
-      const short = new URL(body.shortUrl);
-      expect(short.origin).toBe(`http://${host}`);
-      expect(short.pathname).toMatch(/^\/d\/[A-Za-z0-9]{7}$/);
-      expect(body.expiresAt).toBe(new Date(time + 300_000).toISOString());
-      time += 299_999;
-      const redirect = await get(app, short.pathname);
-      expect(redirect.statusCode).toBe(302);
-      expect(redirect.headers.location).toBe(destinationUrl);
-      expect(redirect.headers['cache-control']).toBe('no-store');
-      time++;
-      const expired = await get(app, short.pathname);
-      expect(expired.statusCode).toBe(410);
-      expect(expired.headers.location).toBeUndefined();
-      expect(expired.body).toContain('expired');
-      expect((await get(app, short.pathname)).statusCode).toBe(404);
+      for (const url of [
+        'http://Example.com:80/A%2fb?X=MiXeD&y=1#part',
+        `${prefix}${'x'.repeat(2048 - prefix.length)}`,
+        `${prefix}${'€'.repeat(2048 - prefix.length)}`,
+      ]) {
+        const response = await create(app, { destinationUrl: url });
+        expect(response.statusCode).toBe(201);
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(Object.keys(response.json())).toEqual(['shortUrl']);
+        const short = new URL(response.json<{ shortUrl: string }>().shortUrl);
+        expect(short.origin).toBe(`http://${host}`);
+        expect(short.pathname).toMatch(/^\/d\/[A-Za-z0-9]{7}$/);
+        time += 86_400_000;
+        const redirect = await get(app, short.pathname);
+        expect(redirect.statusCode).toBe(302);
+        expect(redirect.headers.location).toBe(url.includes('€') ? new URL(url).href : url);
+        expect(redirect.headers['cache-control']).toBe('no-store');
+      }
+      expect((await get(app, '/d/missing')).statusCode).toBe(404);
     } finally {
       await app.close();
     }
   });
 
-  it('rejects destination variants, caller overrides and untrusted origins', async () => {
-    const app = buildLocalDemo();
+  it('rejects unusable URLs, caller overrides and untrusted origins', async () => {
+    let time = 0;
+    const app = buildLocalDemo(() => time);
     try {
       for (const value of [
-        destinationUrl.replace('https:', 'http:'),
-        `${destinationUrl}/`, `${destinationUrl}?next=1`, `${destinationUrl}#fragment`,
-        `${destinationUrl} `, 'https://github.com/roy-melamed/other',
-        'https://github.com.example/roy-melamed/ai-squad', null,
+        'javascript:alert(1)', 'ftp://example.com/file', 'https://user:password@example.com/',
+        'https://user@example.com/', 'example.com/page', 'not a url', '', 'https://',
+        'https:///example.com', `${destinationUrl} `, 'https://example.com/\r\nX-Test: 1',
+        `https://example.com/${'x'.repeat(2048)}`, null, 5,
       ]) {
+        time += 60_000;
         expect((await create(app, { destinationUrl: value })).statusCode).toBe(400);
       }
+      time += 60_000;
       expect((await create(app, { destinationUrl, slug: 'custom' })).statusCode).toBe(400);
       expect((await create(app, { destinationUrl, expiresAt: null })).statusCode).toBe(400);
       for (const headers of [{ host: 'other.example' }, { host, origin: 'https://other.example' }]) {
@@ -257,45 +259,32 @@ describe('isolated local shortener demo', () => {
       for (let i = 0; i < 10; i++) {
         const res = await app.inject({
           method: 'POST', url: '/demo/links?source=local', headers: { host },
-          payload: { destinationUrl: 'a'.repeat(1025) },
+          payload: { destinationUrl: 'a'.repeat(7000) },
         });
         expect(res.statusCode).toBe(413);
       }
       expect((await create(app)).statusCode).toBe(429);
-      expect((await get(app, '/demo/presets')).statusCode).toBe(200);
+      expect((await get(app, '/')).statusCode).toBe(200);
     } finally {
       await app.close();
     }
   });
 
-  it('bounds storage when admitted requests finish together and recovers on expiry', async () => {
+  it('replaces the oldest link once 100 are stored', async () => {
     let time = 0;
     const app = buildLocalDemo(() => time);
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    let waiting = 0;
-    app.addHook('preHandler', async () => {
-      waiting++;
-      await gate;
-    });
-    const writes: Promise<number>[] = [];
+    const paths: string[] = [];
     try {
-      // Delay completion in memory so ten separate quota windows fill the actual store.
-      for (let batch = 1; batch <= 10; batch++) {
-        for (let i = 0; i < 10; i++) writes.push(create(app).then((r) => r.statusCode));
-        await vi.waitFor(() => expect(waiting).toBe(batch * 10), { interval: 5 });
-        time += 60_000;
+      for (let i = 0; i < 101; i++) {
+        if (i % 10 === 0) time += 60_000;
+        const response = await create(app, { destinationUrl: `https://example.com/${i}` });
+        expect(response.statusCode).toBe(201);
+        paths.push(new URL(response.json<{ shortUrl: string }>().shortUrl).pathname);
       }
-      release();
-      expect(await Promise.all(writes)).toEqual(Array(100).fill(201));
-      const full = await create(app);
-      expect(full.statusCode).toBe(503);
-      expect(full.headers['retry-after']).toBe('300');
-      time += 300_000;
-      expect((await create(app)).statusCode).toBe(201);
+      expect((await get(app, paths[0]!)).statusCode).toBe(404);
+      expect((await get(app, paths[1]!)).headers.location).toBe('https://example.com/1');
+      expect((await get(app, paths[100]!)).headers.location).toBe('https://example.com/100');
     } finally {
-      release();
-      await Promise.allSettled(writes);
       await app.close();
     }
   });
