@@ -1,3 +1,5 @@
+> This describes how the first squad worked, and is kept as a record.
+
 ## Autonomous delivery safeguards (2026-10-28)
 
 This policy replaces all earlier requirements for human PR merge approval.

@@ -1,3 +1,5 @@
+> This describes how the first squad worked, and is kept as a record.
+
 # Jira ownership handoff — local implementation and proposed admin contract
 
 Owner: engineering squad. Tracking: URL-30. Lifecycle: source-only policy planner

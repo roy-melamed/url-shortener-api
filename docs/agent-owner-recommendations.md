@@ -1,3 +1,5 @@
+> This describes how the first squad worked, and is kept as a record.
+
 # Offline Agent Owner recommendations
 
 Owner: engineering squad. Lifecycle: explicitly supplied disposable local fixture
