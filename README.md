@@ -1,8 +1,12 @@
-# URL Shortener API
+# URL Shortener
 
-**Live demo** — Pending separate authorization and verification.
+A page that turns a long URL into a short link. Behind it is a TypeScript and Fastify API with accounts, link management, analytics and QR codes.
 
-**Recorded fallback** — Pending authorization and verification.
+![The URL Shortener page showing the short link it made for a Wikipedia address](https://raw.githubusercontent.com/roy-melamed/roy-melamed/main/images/url-shortener.png)
+
+The demo page and the API are two separate things. The demo keeps links in memory and needs no account or database. The API stores links in PostgreSQL and needs an account to create them.
+
+[OpenAPI contract](tests/contract/openapi.json) · [Integration tests](tests/integration/link-creation-http.test.ts) · [Architecture](specs/url-shortener-api/design.md)
 
 ## Try the local demo
 
@@ -24,14 +28,6 @@ TEST_LOCAL_DEMO=true npm exec --offline -- vitest run tests/integration/app.test
 docker compose --profile demo stop demo demo-api
 ```
 
-Before release, independently review the implementation, run CI and freeze the reviewed revision. Verify browser creation, copying, redirect destination, rejected URLs, throttling and outage messaging. Verify the recorded fallback separately. Post browser evidence and sanitized HTTP statuses and redirect headers on the epic. Public activation and publication of either link remain pending human authorization and verification.
-
-**Built end to end by [AI Squad](https://github.com/roy-melamed/ai-squad), with a human product owner.**
-
-A TypeScript and Fastify API for creating short links, redirecting visitors, managing links and reading aggregate analytics. PostgreSQL stores the links. Owners can also download QR codes.
-
-[How the squad built it](https://github.com/roy-melamed/ai-squad/blob/main/projects/url-shortener.md) · [OpenAPI contract](tests/contract/openapi.json) · [Integration tests](tests/integration/link-creation-http.test.ts) · [Architecture](specs/url-shortener-api/design.md)
-
 ## From request to redirect
 
 A verified owner sends a destination to `POST /v1/links` using a bearer credential. The API returns `201 Created` with a short URL. This example shows selected fields and uses a fictional host.
@@ -43,15 +39,40 @@ A verified owner sends a destination to `POST /v1/links` using a bearer credenti
 }
 ```
 
-A visitor requests `GET /r7Qk2Lm`. The API returns a `302` redirect with the destination in `Location` and `Cache-Control: no-store`. The [creation transaction](src/links/postgres-create-store.ts) and [redirect service](src/redirect/service.ts) show both sides of the flow.
+A visitor requests `GET /r7Qk2Lm`. The API returns a `302` redirect with the destination in `Location` and `Cache-Control: no-store`. The [creation steps](src/links/create.ts), [creation transaction](src/links/postgres-create-store.ts) and [redirect service](src/redirect/service.ts) show both sides of the flow.
 
-## Where humans and agents worked together
+```mermaid
+sequenceDiagram
+    actor Owner
+    actor Visitor
+    participant API
+    participant DB as PostgreSQL
+    Owner->>API: POST /v1/links with bearer credential
+    API->>API: Validate input, authenticate, check rate limit
+    API->>DB: Check that the owner is verified
+    API->>DB: Begin transaction and check the owner again
+    opt Idempotency-Key sent
+        API->>DB: Claim the key
+    end
+    API->>DB: Reserve the slug and insert the link
+    opt Idempotency-Key sent
+        API->>DB: Save the response for replay
+    end
+    API->>DB: Commit
+    API-->>Owner: 201 Created with shortUrl
+    Visitor->>API: GET /{slug}
+    API->>DB: Look up the slug
+    API->>API: Check that the link is not expired or disabled
+    API-->>Visitor: 302 with Location
+```
 
-Roy Melamed set product goals, narrowed the MVP, reviewed acceptance evidence and authorized the private demo. Michael coordinated the work. Jim defined acceptance criteria. Dwight designed the system and reviewed changes. Ryan implemented the API and its tests. Pam independently verified the result.
+The diagram shows the successful path.
 
-One bug shows why the roles were separate. The [creation feature](https://github.com/roy-melamed/url-shortener-api/pull/30) passed component tests, but Pam found that the shipped HTTP entry points did not expose the route. The squad [fixed the wiring](https://github.com/roy-melamed/url-shortener-api/pull/31) and [documented the failure and correction](docs/http-runtime-composition.md).
+## Humans and agents
 
-The private demonstration ran on an ARM64 Oracle VM. Verification covered authentication, creation, redirects, missing links, restart persistence and local backup recovery. The AWS infrastructure in this repository describes a separate deployment option. Production release requires a separate human decision.
+The [first squad](https://github.com/roy-melamed/ai-squad) built the API, with a human product owner. Its tests passed although the shipped server had no `POST /v1/links`: see pull requests [30](https://github.com/roy-melamed/url-shortener-api/pull/30) and [31](https://github.com/roy-melamed/url-shortener-api/pull/31). Read [how that squad built it](https://github.com/roy-melamed/ai-squad/blob/main/projects/url-shortener.md).
+
+Since December 2026, [AI Squad V2](https://github.com/roy-melamed/ai-squad-v2) works on the project. A person assigns work in Jira, an agent builds each ticket and another agent run reviews it. The squad merges it into `stage`, and a person approves the results they can see.
 
 ## Explore locally
 
@@ -91,7 +112,7 @@ curl http://127.0.0.1:3000/healthz
 curl http://127.0.0.1:3000/readyz
 ```
 
-Creating a link requires a verified account and a valid credential. The private demo's credentials are never distributed with the repository. The default redirect status is fixed at `302` by AD-1 and AC-FR-4.1. Changing it requires a recorded human decision and the explicit configuration override.
+The server started this way has no registration or sign-in routes, and it records no clicks for analytics. Creating a link requires a verified account and a valid credential. The private demo's credentials are never distributed with the repository. The default redirect status is fixed at `302` by AD-1 and AC-FR-4.1. Changing it requires a recorded human decision and the explicit configuration override.
 
 ## Code map
 
