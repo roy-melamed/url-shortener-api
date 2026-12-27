@@ -305,7 +305,7 @@ describe('private browser adapter', () => {
       const listeners = new Map<string, Listener[]>();
       return {
         value: '', disabled: false, hidden: false, textContent: '',
-        setAttribute() {}, focus() {}, select() {},
+        setAttribute() {}, removeAttribute() {}, focus() {}, select() {},
         addEventListener(type: string, listener: Listener, capture = false) {
           const list = listeners.get(type) ?? [];
           if (capture) list.unshift(listener);

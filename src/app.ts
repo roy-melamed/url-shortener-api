@@ -322,14 +322,27 @@ export function buildApp({
 
 // Explicit local entry point only. Neither production runtime calls this factory.
 const demoOrigin = 'http://127.0.0.1:3080';
-const demoPresets = [
-  { label: 'URL Shortener API', destinationUrl: 'https://github.com/roy-melamed/url-shortener-api' },
-  { label: 'AI Squad', destinationUrl: 'https://github.com/roy-melamed/ai-squad' },
-] as const;
+const demoMaxUrlLength = 2048;
+// A UTF-16 unit of a URL takes at most three bytes of JSON; the rest is the envelope.
+const demoBodyLimit = demoMaxUrlLength * 3 + 32;
+
+// Same rules as the page applies in ui/shorten/shorten.js. Parsing only: never fetched.
+function isDemoUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > demoMaxUrlLength || value !== value.trim() ||
+      !/^https?:\/\/[^/\\?#]/i.test(value) ||
+      Array.from(value).some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return false;
+  try {
+    const url = new URL(value);
+    return Boolean(url.hostname) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
 
 export function buildLocalDemo(now: () => number = Date.now): FastifyInstance {
-  const app = Fastify({ bodyLimit: 1024, logger: false, trustProxy: false });
-  const links = new Map<string, { destinationUrl: string; expiresAt: number }>();
+  const app = Fastify({ bodyLimit: demoBodyLimit, logger: false, trustProxy: false });
+  // Insertion order makes the first key the oldest link.
+  const links = new Map<string, string>();
   const attempts: number[] = [];
   const asset = (name: string) => readFileSync(new URL(`../ui/shorten/${name}`, import.meta.url), 'utf8');
   const page = asset('index.html').replace('<html lang="en">', '<html lang="en" data-local-demo="true">');
@@ -361,46 +374,30 @@ export function buildLocalDemo(now: () => number = Date.now): FastifyInstance {
   app.get('/', async (_request, reply) => reply.type('text/html').send(page));
   app.get('/shorten.js', async (_request, reply) => reply.type('text/javascript').send(script));
   app.get('/styles.css', async (_request, reply) => reply.type('text/css').send(styles));
-  app.get('/demo/presets', async () => demoPresets);
   app.post('/demo/links', { onRequest: limitDemoCreation }, async (request, reply) => {
     const body = request.body;
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
         Object.keys(body).length !== 1 || !Object.hasOwn(body, 'destinationUrl') ||
-        !('destinationUrl' in body)) {
-      return reply.code(400).send({ error: 'Choose a listed destination.' });
-    }
-    const preset = demoPresets.find((item) => item.destinationUrl === body.destinationUrl);
-    if (!preset) return reply.code(400).send({ error: 'Choose a listed destination.' });
-    const time = now();
-    for (const [slug, link] of links) {
-      if (link.expiresAt <= time) links.delete(slug);
-    }
-    if (links.size >= 100) {
-      const earliest = Math.min(...Array.from(links.values(), (link) => link.expiresAt));
-      return reply.header('Retry-After', String(Math.ceil((earliest - time) / 1000)))
-        .code(503).send({ error: 'Demo storage is full.' });
+        !('destinationUrl' in body) || !isDemoUrl(body.destinationUrl)) {
+      return reply.code(400).send({
+        error: 'Enter an http or https URL of up to 2,048 characters, without a user name or password.',
+      });
     }
     for (let attempt = 0; attempt < 8; attempt++) {
       const slug = generateSlug();
       if (links.has(slug)) continue;
-      const expiresAt = time + 300_000;
-      links.set(slug, { destinationUrl: preset.destinationUrl, expiresAt });
-      return reply.code(201).send({
-        shortUrl: `${demoOrigin}/d/${slug}`,
-        expiresAt: new Date(expiresAt).toISOString(),
-      });
+      if (links.size >= 100) links.delete(links.keys().next().value!);
+      links.set(slug, body.destinationUrl);
+      return reply.code(201).send({ shortUrl: `${demoOrigin}/d/${slug}` });
     }
     return reply.code(503).send({ error: 'Shortening is temporarily unavailable.' });
   });
   app.get<{ Params: { slug: string } }>('/d/:slug', async (request, reply) => {
-    const { slug } = request.params;
-    const link = links.get(slug);
-    if (!link) return reply.code(404).type('text/plain').send('Link missing or expired. Create a new demo link.');
-    if (link.expiresAt <= now()) {
-      links.delete(slug);
-      return reply.code(410).type('text/plain').send('This demo link expired. Create a new link.');
-    }
-    return reply.code(302).header('Location', link.destinationUrl).send();
+    const url = links.get(request.params.slug);
+    if (url === undefined) return reply.code(404).type('text/plain').send('Link not found. Create a new demo link.');
+    // Headers carry ASCII only, so other characters are sent in their encoded form.
+    const location = /^[\x20-\x7e]*$/.test(url) ? url : new URL(url).href;
+    return reply.code(302).header('Location', location).send();
   });
   return app;
 }

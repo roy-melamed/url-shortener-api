@@ -4,7 +4,7 @@
   const unavailable = 'Shortening is unavailable.';
   const unknown = 'The outcome could not be confirmed. Reconcile before trying again.';
   const errors = new Map([
-    [400, 'Enter a valid destination URL.'],
+    [400, 'Enter a valid URL.'],
     [401, 'Authorization is required or no longer valid.'],
     [403, 'This action is not permitted.'],
     [429, 'Too many requests. Please wait before trying again.'],
@@ -36,6 +36,27 @@
     }
   }
 
+  // Demo input: trim it, add a missing scheme and explain why anything else is refused.
+  function prepareDemoUrl(input) {
+    const invalid = { problem: 'Enter a valid URL, such as https://example.com/page.' };
+    let value = input.trim();
+    // A colon followed by digits is a port (example.com:8080), not a scheme.
+    const scheme = /^([a-z][a-z0-9+.-]*):(?!\d+(?:[/?#]|$))/i.exec(value);
+    if (scheme && !/^https?$/i.test(scheme[1])) {
+      return { problem: 'Only http and https URLs can be shortened.' };
+    }
+    if (!scheme) value = `https://${value}`;
+    if (value.length > 2048) return { problem: 'The URL is longer than 2,048 characters.' };
+    if (!/^https?:\/\/[^/\\?#]/i.test(value) || !validUrl(value, false)) return invalid;
+    const parsed = new globalThis.URL(value);
+    if (parsed.username || parsed.password) {
+      return { problem: 'Remove the user name and password from the URL.' };
+    }
+    // Without a scheme, a single word is more likely plain text than a host.
+    if (!scheme && !parsed.hostname.includes('.')) return invalid;
+    return { value };
+  }
+
   function mount(root, options = {}) {
     if (mounted.has(root)) return mounted.get(root);
     const form = root.getElementById('shorten-form');
@@ -46,12 +67,15 @@
     const result = root.getElementById('result');
     const resultSection = root.getElementById('result-section');
     const copy = root.getElementById('copy');
+    const resultLink = root.getElementById('result-link');
     let createLink = typeof options.createLink === 'function' ? options.createLink : null;
     const copyText = typeof options.copyText === 'function' ? options.copyText : null;
     let pending = false;
 
     function clearResult() {
       result.value = '';
+      resultLink.textContent = '';
+      resultLink.removeAttribute('href');
       resultSection.hidden = true;
       copy.disabled = true;
     }
@@ -74,11 +98,15 @@
         status.textContent = unavailable;
         return;
       }
-      const value = destination.value;
-      if (!validUrl(value, true)) {
+      const { value, problem } = options.demo
+        ? prepareDemoUrl(destination.value)
+        : validUrl(destination.value, true)
+          ? { value: destination.value }
+          : { problem: 'Enter a valid HTTP or HTTPS URL.' };
+      if (problem) {
         destination.setAttribute('aria-invalid', 'true');
-        error.textContent = 'Enter a valid HTTP or HTTPS destination URL.';
-        status.textContent = 'Please correct the destination.';
+        error.textContent = problem;
+        status.textContent = 'Please correct the URL.';
         return;
       }
       pending = true;
@@ -98,11 +126,11 @@
             return;
           }
           result.value = shortUrl;
+          resultLink.textContent = shortUrl;
+          resultLink.href = shortUrl;
           resultSection.hidden = false;
           copy.disabled = false;
-          status.textContent = options.demo
-            ? `Short link ready. Expires at ${new Date(response.body.expiresAt).toLocaleTimeString()}.`
-            : 'Short link ready.';
+          status.textContent = 'Short link ready.';
         } else if (options.demo && (response.status === 429 || response.status === 503)) {
           const reason = response.status === 429 ? 'Creation limit reached.' : 'Demo temporarily unavailable.';
           status.textContent = Number.isSafeInteger(response.retry) && response.retry > 0
@@ -163,9 +191,7 @@
     return controller;
   }
 
-  async function connectDemo(root) {
-    const status = root.getElementById('status');
-    status.textContent = 'Loading demo destinations…';
+  function connectDemo(root) {
     const options = {
       mode: 'same-origin',
       credentials: 'omit',
@@ -173,63 +199,36 @@
       redirect: 'error',
       referrerPolicy: 'no-referrer',
     };
-    try {
-      const response = await globalThis.fetch('/demo/presets', {
-        ...options,
-        signal: globalThis.AbortSignal.timeout(10000),
-      });
-      if (response.status !== 200) throw new Error();
-      const presets = await response.json();
-      if (!Array.isArray(presets) || !presets.length) throw new Error();
-      const select = root.createElement('select');
-      select.id = 'destination';
-      select.name = 'destinationUrl';
-      select.required = true;
-      select.setAttribute('aria-describedby', 'destination-help destination-error');
-      for (const preset of presets) {
-        if (!validUrl(preset.destinationUrl, true) || !preset.destinationUrl.startsWith('https://') ||
-            typeof preset.label !== 'string') throw new Error();
-        const option = root.createElement('option');
-        option.value = preset.destinationUrl;
-        option.textContent = preset.label;
-        select.append(option);
-      }
-      root.getElementById('destination').replaceWith(select);
-      root.querySelector('main > p').textContent = 'Choose a repository and create a temporary short link.';
-      root.getElementById('destination-help').textContent =
-        'Links expire after five minutes. The local demo allows ten attempts per minute.';
-      mount(root, {
-        demo: true,
-        createLink: async ({ destinationUrl }) => {
-          const result = await globalThis.fetch('/demo/links', {
-            ...options,
-            method: 'POST',
-            // Omit the page URL but retain the same-origin POST Origin header.
-            referrer: '',
-            referrerPolicy: 'strict-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ destinationUrl }),
-            signal: globalThis.AbortSignal.timeout(10000),
-          });
-          const retry = Number(result.headers.get('Retry-After'));
-          if (result.status !== 201) return { status: result.status, retry };
-          const body = await result.json();
-          if (typeof body?.shortUrl !== 'string' ||
-              !/^\/d\/[A-Za-z0-9]{7}$/.test(new globalThis.URL(body.shortUrl).pathname) ||
-              new globalThis.URL(body.shortUrl).origin !== globalThis.location.origin ||
-              typeof body.expiresAt !== 'string' || !Number.isFinite(Date.parse(body.expiresAt))) {
-            throw new Error();
-          }
-          return { status: 201, body };
-        },
-      });
-    } catch {
-      status.textContent = 'Demo unavailable. Check the local server and reload the page.';
-    }
+    root.getElementById('destination-help').textContent =
+      'You can leave out https://. Links work until the demo is restarted. The demo allows ten attempts per minute.';
+    mount(root, {
+      demo: true,
+      createLink: async ({ destinationUrl }) => {
+        const result = await globalThis.fetch('/demo/links', {
+          ...options,
+          method: 'POST',
+          // Omit the page URL but retain the same-origin POST Origin header.
+          referrer: '',
+          referrerPolicy: 'strict-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ destinationUrl }),
+          signal: globalThis.AbortSignal.timeout(10000),
+        });
+        const retry = Number(result.headers.get('Retry-After'));
+        if (result.status !== 201) return { status: result.status, retry };
+        const body = await result.json();
+        if (typeof body?.shortUrl !== 'string' ||
+            !/^\/d\/[A-Za-z0-9]{7}$/.test(new globalThis.URL(body.shortUrl).pathname) ||
+            new globalThis.URL(body.shortUrl).origin !== globalThis.location.origin) {
+          throw new Error();
+        }
+        return { status: 201, body };
+      },
+    });
   }
 
   globalThis.ShortenerPage = Object.freeze({ mount });
   if (globalThis.document?.documentElement?.dataset?.localDemo === 'true') {
-    void connectDemo(globalThis.document);
+    connectDemo(globalThis.document);
   } else if (globalThis.document) mount(globalThis.document);
 })();

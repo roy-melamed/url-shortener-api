@@ -10,15 +10,16 @@
   <body>
     <main>
       <h1>Shorten a link</h1>
-      <p>Enter a destination to create a short link when the service is available.</p>
+      <p>Turn a long URL into a short link.</p>
       <form id="shorten-form" novalidate aria-busy="false">
-        <label for="destination">Destination URL</label>
+        <label for="destination">Paste a long URL</label>
         <textarea
           id="destination"
           name="destinationUrl"
           inputmode="url"
           autocomplete="off"
           rows="2"
+          placeholder="https://example.com/a/long/address"
           required
           aria-describedby="destination-help destination-error"
         ></textarea>
@@ -31,6 +32,7 @@
         <label id="result-label" for="result">Short link</label>
         <input id="result" type="text" readonly />
         <button id="copy" type="button" disabled>Copy</button>
+        <a id="result-link" target="_blank" rel="noopener noreferrer"></a>
         <p>The short link can also be selected and copied manually.</p>
       </section>
     </main>
