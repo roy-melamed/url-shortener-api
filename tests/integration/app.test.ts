@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
 import supertest from 'supertest';
 import { loadConfig } from '../../src/platform/config.ts';
 import { createLogger } from '../../src/platform/logger.ts';
-import { buildApp } from '../../src/app.ts';
+import { buildApp, buildLocalDemo } from '../../src/app.ts';
 import { AppError } from '../../src/platform/errors.ts';
 import type { FastifyInstance } from 'fastify';
 
@@ -37,6 +39,274 @@ function makeApp(): { app: FastifyInstance; destination: MemoryDestination } {
   const app = buildApp({ config, logger: createLogger(config, { destination }) });
   return { app, destination };
 }
+
+describe('isolated local shortener demo', () => {
+  const host = '127.0.0.1:3080';
+  const destinationUrl = 'https://github.com/roy-melamed/ai-squad';
+  const create = (app: FastifyInstance, payload: Record<string, unknown> = { destinationUrl }) =>
+    app.inject({ method: 'POST', url: '/demo/links', headers: { host }, payload });
+  const get = (app: FastifyInstance, url: string) =>
+    app.inject({ method: 'GET', url, headers: { host } });
+
+  it.runIf(process.env.TEST_LOCAL_DEMO === 'true')('isolates the Compose app across restart', async () => {
+    const docker = (...args: string[]) =>
+      execFileSync('docker', args, { encoding: 'utf8', timeout: 15_000 }).trim();
+    const compose = (...args: string[]) => docker('compose', '--profile', 'demo', ...args);
+    const publisher = compose('ps', '-q', 'demo');
+    const api = compose('ps', '-q', 'demo-api');
+    const inspect = (id: string, field: string) =>
+      JSON.parse(docker('inspect', '--format', `{{json .${field}}}`, id));
+    const verifyIsolation = () => {
+      expect(inspect(api, 'HostConfig.NetworkMode')).toBe('none');
+      expect(inspect(api, 'NetworkSettings.Ports') ?? {}).toEqual({});
+      const isolation = docker('exec', api, 'node', '-e', `
+        const fs = require('node:fs');
+        const dir = '/run/shortener';
+        console.log(JSON.stringify({
+          interfaces: Object.keys(require('node:os').networkInterfaces()),
+          routes: fs.readFileSync('/proc/net/route', 'utf8').trim().split('\\n').slice(1),
+          tmpfs: fs.statfsSync(dir).type === 0x01021994,
+          socket: fs.statSync(dir + '/api.sock').isSocket(),
+        }));
+      `);
+      expect(JSON.parse(isolation)).toEqual({ interfaces: ['lo'], routes: [], tmpfs: true, socket: true });
+      expect(inspect(publisher, 'NetworkSettings.Ports')).toEqual({
+        '3080/tcp': [{ HostIp: '127.0.0.1', HostPort: '3080' }],
+      });
+      const networks = Object.keys(inspect(publisher, 'NetworkSettings.Networks'));
+      expect(networks).toHaveLength(1);
+      const options = JSON.parse(docker('network', 'inspect', '--format', '{{json .Options}}', networks[0]!));
+      expect(options['com.docker.network.bridge.enable_icc']).toBe('false');
+      expect(options['com.docker.network.bridge.enable_ip_masquerade']).toBe('false');
+      expect(inspect(publisher, 'Mounts')).toEqual([
+        expect.objectContaining({ Type: 'volume', Destination: '/run/shortener', RW: false }),
+      ]);
+      const source = inspect(publisher, 'Config.Cmd').at(-1) as string;
+      expect(source.match(/createConnection\(.*\)/g)).toEqual(["createConnection('/run/shortener/api.sock')"]);
+      for (const id of [api, publisher]) {
+        expect(inspect(id, 'Config.User')).toBe('node');
+        expect(inspect(id, 'HostConfig.ReadonlyRootfs')).toBe(true);
+        expect(inspect(id, 'HostConfig.CapDrop')).toContain('ALL');
+      }
+    };
+    const verifyPage = async () => {
+      const page = await fetch(`http://${host}/`, {
+        redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(3000),
+      });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain('data-local-demo="true"');
+    };
+    verifyIsolation();
+    await verifyPage();
+    docker('restart', '--timeout', '3', api);
+    await vi.waitFor(verifyPage, { timeout: 15_000, interval: 500 });
+    verifyIsolation();
+  }, 45_000);
+
+  it('keeps anonymous creation out of the normal app and private routes out of the demo', async () => {
+    const { app } = makeApp();
+    const demo = buildLocalDemo();
+    try {
+      expect((await create(app)).statusCode).toBe(404);
+      expect((await get(app, '/demo/presets')).statusCode).toBe(404);
+      for (const url of ['/session', '/create', '/v1/links']) {
+        expect((await demo.inject({ method: 'POST', url, headers: { host } })).statusCode).toBe(404);
+      }
+      expect((await get(demo, '/private.js')).statusCode).toBe(404);
+      const page = await get(demo, '/');
+      expect(page.body).toContain('data-local-demo="true"');
+      expect(page.body).not.toContain('private.js');
+      expect((await get(demo, '/shorten.js')).statusCode).toBe(200);
+      expect((await get(demo, '/styles.css')).statusCode).toBe(200);
+      expect((await get(demo, '/demo/presets')).statusCode).toBe(404);
+      expect(page.body).toMatch(/<textarea\b[^>]*id="destination"/);
+      expect(page.body).not.toContain('<select');
+    } finally {
+      await Promise.all([app.close(), demo.close()]);
+    }
+  });
+
+  it('keeps the POST same-origin, clears stale results and reports creation failures', async () => {
+    const app = buildLocalDemo(() => 0);
+    try {
+      const origin = `http://${host}`;
+      const opaque = await app.inject({
+        method: 'POST', url: '/demo/links', headers: { host, origin: 'null' }, payload: { destinationUrl },
+      });
+      expect(opaque.statusCode).toBe(403);
+      const elements = new Map<string, Record<string, unknown>>();
+      function element(id: string) {
+        const existing = elements.get(id);
+        if (existing) return existing;
+        const node: Record<string, unknown> = {
+          setAttribute() {},
+          removeAttribute(attribute: string) { delete node[attribute]; },
+          addEventListener(name: string, handler: unknown) { node[name] = handler; },
+        };
+        elements.set(id, node);
+        return node;
+      }
+      const document = {
+        documentElement: { dataset: { localDemo: 'true' } },
+        getElementById: element,
+      };
+      let post: RequestInit | undefined;
+      let outage = false;
+      const fetch = async (url: string, options: RequestInit) => {
+        if (outage) throw new Error('Offline');
+        if (options.method === 'POST') post = options;
+        const res = await app.inject({
+          method: post ? 'POST' : 'GET',
+          url,
+          headers: { host, origin, 'content-type': 'application/json' },
+          payload: typeof options.body === 'string' ? options.body : undefined,
+        });
+        const retry = res.headers['retry-after'];
+        return new Response(res.body, {
+          status: res.statusCode,
+          headers: retry ? { 'Retry-After': String(retry) } : {},
+        });
+      };
+      runInNewContext((await get(app, '/shorten.js')).body, {
+        document, fetch, location: { origin }, URL, AbortSignal,
+      });
+      element('destination').value = 'example.com/page';
+      const submit = element('shorten-form').submit as (event: { preventDefault(): void }) => Promise<void>;
+      await submit({ preventDefault() {} });
+      expect(post).toMatchObject({
+        mode: 'same-origin', credentials: 'omit', redirect: 'error',
+        referrer: '', referrerPolicy: 'strict-origin',
+      });
+      expect(element('result').value).toMatch(/^http:\/\/127\.0\.0\.1:3080\/d\/[A-Za-z0-9]{7}$/);
+      expect(element('result-link').href).toBe(element('result').value);
+      const followed = await get(app, new URL(element('result').value as string).pathname);
+      expect(followed.headers.location).toBe('https://example.com/page');
+      for (let i = 0; i < 9; i++) expect((await create(app)).statusCode).toBe(201);
+      await submit({ preventDefault() {} });
+      expect(element('status').textContent).toContain('Creation limit reached. Try again in 60 seconds.');
+      expect(element('result').value).toBe('');
+      expect(element('copy').disabled).toBe(true);
+      outage = true;
+      await submit({ preventDefault() {} });
+      expect(element('status').textContent).toContain('Demo unavailable.');
+      expect(element('shorten').disabled).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('redirects to exactly the shortened URL, without expiry', async () => {
+    let time = 0;
+    const app = buildLocalDemo(() => time);
+    const prefix = 'https://example.com/';
+    try {
+      for (const url of [
+        'http://Example.com:80/A%2fb?X=MiXeD&y=1#part',
+        `${prefix}${'x'.repeat(2048 - prefix.length)}`,
+        `${prefix}${'€'.repeat(2048 - prefix.length)}`,
+      ]) {
+        const response = await create(app, { destinationUrl: url });
+        expect(response.statusCode).toBe(201);
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(Object.keys(response.json())).toEqual(['shortUrl']);
+        const short = new URL(response.json<{ shortUrl: string }>().shortUrl);
+        expect(short.origin).toBe(`http://${host}`);
+        expect(short.pathname).toMatch(/^\/d\/[A-Za-z0-9]{7}$/);
+        time += 86_400_000;
+        const redirect = await get(app, short.pathname);
+        expect(redirect.statusCode).toBe(302);
+        expect(redirect.headers.location).toBe(url.includes('€') ? new URL(url).href : url);
+        expect(redirect.headers['cache-control']).toBe('no-store');
+      }
+      expect((await get(app, '/d/missing')).statusCode).toBe(404);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('rejects unusable URLs, caller overrides and untrusted origins', async () => {
+    let time = 0;
+    const app = buildLocalDemo(() => time);
+    try {
+      for (const value of [
+        'javascript:alert(1)', 'ftp://example.com/file', 'https://user:password@example.com/',
+        'https://user@example.com/', 'example.com/page', 'not a url', '', 'https://',
+        'https:///example.com', `${destinationUrl} `, 'https://example.com/\r\nX-Test: 1',
+        `https://example.com/${'x'.repeat(2048)}`, null, 5,
+      ]) {
+        time += 60_000;
+        expect((await create(app, { destinationUrl: value })).statusCode).toBe(400);
+      }
+      time += 60_000;
+      expect((await create(app, { destinationUrl, slug: 'custom' })).statusCode).toBe(400);
+      expect((await create(app, { destinationUrl, expiresAt: null })).statusCode).toBe(400);
+      for (const headers of [{ host: 'other.example' }, { host, origin: 'https://other.example' }]) {
+        const response = await app.inject({ method: 'POST', url: '/demo/links', headers, payload: { destinationUrl } });
+        expect(response.statusCode).toBe(403);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('charges the matched route before parsing and leaves reads available', async () => {
+    const app = buildLocalDemo(() => 0);
+    try {
+      await app.ready();
+      // Check registration directly, independently of the raw URL spelling.
+      const routes = app.printRoutes({ includeHooks: true, commonPrefix: false });
+      expect(routes).toMatch(/demo\/links \(POST\)\n[^\n]*onRequest[^\n]*limitDemoCreation/);
+      for (let i = 0; i < 10; i++) {
+        const res = await app.inject({
+          method: 'POST', url: '/demo/links?source=local', headers: { host },
+          payload: { destinationUrl: 'a'.repeat(7000) },
+        });
+        expect(res.statusCode).toBe(413);
+      }
+      expect((await create(app)).statusCode).toBe(429);
+      expect((await get(app, '/')).statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('replaces the oldest link once 100 are stored', async () => {
+    let time = 0;
+    const app = buildLocalDemo(() => time);
+    const paths: string[] = [];
+    try {
+      for (let i = 0; i < 101; i++) {
+        if (i % 10 === 0) time += 60_000;
+        const response = await create(app, { destinationUrl: `https://example.com/${i}` });
+        expect(response.statusCode).toBe(201);
+        paths.push(new URL(response.json<{ shortUrl: string }>().shortUrl).pathname);
+      }
+      expect((await get(app, paths[0]!)).statusCode).toBe(404);
+      expect((await get(app, paths[1]!)).headers.location).toBe('https://example.com/1');
+      expect((await get(app, paths[100]!)).headers.location).toBe('https://example.com/100');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('counts rejected attempts and restores capacity after the rolling minute', async () => {
+    let time = 0;
+    const app = buildLocalDemo(() => time);
+    try {
+      expect((await create(app, {})).statusCode).toBe(400);
+      for (let i = 0; i < 9; i++) expect((await create(app)).statusCode).toBe(201);
+      const limited = await create(app);
+      expect(limited.statusCode).toBe(429);
+      expect(limited.headers['retry-after']).toBe('60');
+      time = 59_999;
+      expect((await create(app)).statusCode).toBe(429);
+      time++;
+      expect((await create(app)).statusCode).toBe(201);
+    } finally {
+      await app.close();
+    }
+  });
+});
 
 describe('buildApp (dual-entrypoint skeleton, AD-12)', () => {
   it('serves /healthz liveness with no dependency checks (AC-FR-9.3)', async () => {
